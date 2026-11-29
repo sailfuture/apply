@@ -1846,12 +1846,16 @@ export interface XanoSummerCampInquiry {
   /** Academic year this family is interested in (hand-assigned FK to
    *  `registration_school_years`; 0 = unassigned) — see `XanoInquiry`. */
   registration_school_years_id?: number | null;
-  /** WHICH camp the student actually attended, as an FK to
-   *  `registration_school_years` (0 = not recorded). Distinct from
-   *  the column above: that one is the year the family is ASKING
-   *  about, this one is a camp they've already been to. Camp runs in
-   *  June/July, which falls inside the school year ending that
-   *  summer — so a summer-2026 camp reads as "2025-2026".
+  /** WHICH summer's camp this registration is for, as a plain year
+   *  (2027 = the July 2027 camp). The website stamps it on every
+   *  sign-up and counts the camp's spots by it; summer-2026 rows were
+   *  backfilled with 2026. The Summer Camp page files its roster by
+   *  this year. Nullable: undefined/null = not recorded. */
+  camp_year?: number | null;
+  /** Older hand-set "camp attended" record, as an FK to
+   *  `registration_school_years` (0 = not recorded; a summer-2026 camp
+   *  reads as "2025-2026"). Superseded on the Summer Camp page by
+   *  `camp_year` + `attended_camp`; kept so existing values survive.
    *
    *  Camp-table only; the other three lead sources have no camp. */
   summer_camp_year_attended?: number | null;

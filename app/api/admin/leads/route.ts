@@ -23,7 +23,8 @@ import {
  *   PATCH { source, id, interest_level?, isFollowedUp?, opt_in?,
  *           student_name?, parent_name?, phone?, email?, grade?,
  *           school?, family_id?, status?, status_reason?,
- *           school_year_id?, camp_year_attended?, link_to? }
+ *           school_year_id?, camp_year?, camp_year_attended?,
+ *           link_to? }
  *
  * `link_to` folds this lead under another as a duplicate:
  * `{ source, id }` links (always to that lead's PRIMARY, and this
@@ -34,9 +35,13 @@ import {
  * (FK to `registration_school_years`; 0 = unassigned). Hand-set from
  * the lead lists — never inferred from the submission date.
  *
- * `camp_year_attended` is the camp the student actually attended
- * (same FK target, camp leads only) — a record of what happened,
- * where `school_year_id` is a statement of intent.
+ * `camp_year` is which summer's camp a camp registration is for, as
+ * a plain year (2027 = the July 2027 camp) — the same column the
+ * website files each sign-up under. Camp leads only.
+ *
+ * `camp_year_attended` is the older hand-set camp record (same FK
+ * target as `school_year_id`, camp leads only), superseded on the
+ * Summer Camp page by `camp_year`.
  *
  * `status` is the lead's lifecycle bucket: "not_interested" (family
  * declined — pair it with a `status_reason`), "archived" (duplicate /
@@ -160,6 +165,28 @@ export async function PATCH(req: NextRequest) {
         );
       }
       yearPatch.summer_camp_year_attended = v;
+    }
+    // Which summer's camp the registration is for — a plain year, the
+    // column the website files sign-ups under. Camp rows only. No
+    // clearing: Xano's edit endpoint drops nulls, and every camp row
+    // belongs to some summer.
+    if ("camp_year" in body) {
+      if (source !== "camp") {
+        return NextResponse.json(
+          {
+            error: `camp_year only applies to summer-camp leads, not ${source}.`,
+          },
+          { status: 400 }
+        );
+      }
+      const v = body.camp_year;
+      if (typeof v !== "number" || !Number.isInteger(v) || v < 2000 || v > 2100) {
+        return NextResponse.json(
+          { error: "camp_year must be a year, e.g. 2027" },
+          { status: 400 }
+        );
+      }
+      yearPatch.camp_year = v;
     }
     Object.assign(patch, yearPatch);
 

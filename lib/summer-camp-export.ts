@@ -5,7 +5,9 @@ import type { XanoSummerCampInquiry } from "./xano";
  * only — `exceljs` is dynamically imported so its weight only ships
  * when admin actually exports (same pattern as `enrolled-export.ts`).
  * Exports every field on the record, both attending and not-attending
- * rows, with an Attending column so staff can filter in Excel.
+ * rows, with an Attending column so staff can filter in Excel. The
+ * Summer Camp page passes one camp year's rows and that year, which
+ * goes in the file name.
  */
 
 const COLUMNS: Array<{
@@ -14,6 +16,10 @@ const COLUMNS: Array<{
 }> = [
   { label: "Student First Name", value: (r) => r.student_first_name ?? "" },
   { label: "Student Last Name", value: (r) => r.student_last_name ?? "" },
+  {
+    label: "Camp Year",
+    value: (r) => (r.camp_year ? String(r.camp_year) : ""),
+  },
   {
     label: "Attending",
     value: (r) => (r.isNotAttending ? "No" : "Yes"),
@@ -73,7 +79,8 @@ const COLUMNS: Array<{
 ];
 
 export async function exportSummerCampXlsx(
-  rows: XanoSummerCampInquiry[]
+  rows: XanoSummerCampInquiry[],
+  campYear?: number
 ): Promise<void> {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
@@ -111,7 +118,8 @@ export async function exportSummerCampXlsx(
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `summer-camp-registrations-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const yearPart = campYear ? `${campYear}-` : "";
+  anchor.download = `summer-camp-${yearPart}registrations-${new Date().toISOString().slice(0, 10)}.xlsx`;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

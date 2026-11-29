@@ -27,7 +27,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { adminFetcher } from "@/lib/admin-fetcher";
-import { sortYearsOldestFirst } from "@/lib/school-years";
 import { formatUSPhone, digitsOnly } from "@/lib/phone";
 import { exportSummerCampXlsx } from "@/lib/summer-camp-export";
 import { cn } from "@/lib/utils";
@@ -37,27 +36,22 @@ import { cn } from "@/lib/utils";
  * `registration_summer_camp` in Xano. `student_name` / `parent_name`
  * are computed at parse time so the DataTable's sort/search hit flat
  * strings. `isNotAttending` is the archive flag that splits the two
- * sections.
+ * sections; `camp_year` files each row under its summer.
  */
-/** School-year row as the camp-year picker needs it. */
-interface SchoolYearOption {
-  id: number;
-  year_name: string;
-  isActive?: boolean;
-  isNextYear?: boolean;
+
+/** Which summer's camp a registration is for: `camp_year`, a plain
+ *  year (2027 = the July 2027 camp) the website stamps on every
+ *  sign-up. 0 = not recorded. */
+function campYearOf(row: { camp_year?: unknown }): number {
+  const v = Number(row.camp_year);
+  return Number.isInteger(v) && v > 0 ? v : 0;
 }
 
-/** The camp-attended FK, coerced whether Xano hands back a raw id or
- *  an expanded relation object. 0 = not recorded. */
-function campYearOf(row: { summer_camp_year_attended?: unknown }): number {
-  const v = row.summer_camp_year_attended;
-  if (typeof v === "number" && Number.isFinite(v)) return v;
-  if (typeof v === "string") return Number(v) || 0;
-  if (v && typeof v === "object") {
-    const id = (v as { id?: unknown }).id;
-    return typeof id === "number" ? id : Number(id) || 0;
-  }
-  return 0;
+/** The camp families are signing up for now. Camp runs in late July,
+ *  so from August on the next camp is next summer's. The page opens on
+ *  this year even before its first sign-up. */
+function upcomingCampYear(now = new Date()): number {
+  return now.getMonth() >= 7 ? now.getFullYear() + 1 : now.getFullYear();
 }
 
 interface SummerCampRow {
@@ -67,10 +61,9 @@ interface SummerCampRow {
   /** Admin flag — student actually showed up to camp. Optional
    *  because legacy rows predate the column. */
   attended_camp?: boolean;
-  /** Which camp they attended, as an FK to `registration_school_years`
-   *  (0/undefined = not recorded). Camp runs in June/July, inside the
-   *  school year ending that summer. */
-  summer_camp_year_attended?: number | null;
+  /** Which summer's camp this registration is for (2027 = the July
+   *  2027 camp); null/undefined = not recorded. */
+  camp_year?: number | null;
   /** Admin's 1–5 conversion stars; 0/undefined = unrated. */
   interest_level?: number | null;
   /** Admin's "we've reached out" flag. */
@@ -132,17 +125,8 @@ export default function SummerCampPage() {
     adminFetcher
   );
   const [active, setActive] = useState<SummerCampRow | null>(null);
-  const { data: yearData } = useSWR<SchoolYearOption[]>(
-    "/api/admin/school-years",
-    adminFetcher,
-    { revalidateOnFocus: false }
-  );
-  const schoolYears = useMemo(
-    () => sortYearsOldestFirst(Array.isArray(yearData) ? yearData : []),
-    [yearData]
-  );
-  const yearNameOf = (row: SummerCampRow) =>
-    schoolYears.find((y) => y.id === campYearOf(row))?.year_name ?? "";
+  // The camp year on screen; null = the upcoming camp.
+  const [pickedYear, setPickedYear] = useState<number | null>(null);
   // Per-row pending state for the attendance toggle so the button
   // spins while the PATCH is in flight.
   const [savingId, setSavingId] = useState<number | null>(null);
@@ -164,15 +148,39 @@ export default function SummerCampPage() {
     [data]
   );
 
+  // Registrations are filed by camp year: the page shows one summer's
+  // roster at a time, opening on the upcoming camp. The picker lists
+  // every year with registrations, plus the upcoming one even while it
+  // has none, plus "No Year" if any row is missing its year.
+  const upcomingYear = upcomingCampYear();
+  const selectedYear = pickedYear ?? upcomingYear;
+  const yearCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const r of rows) {
+      const y = campYearOf(r);
+      counts.set(y, (counts.get(y) ?? 0) + 1);
+    }
+    return counts;
+  }, [rows]);
+  const campYears = useMemo(() => {
+    const years = new Set<number>([upcomingYear]);
+    for (const y of yearCounts.keys()) if (y > 0) years.add(y);
+    return [...years].sort((a, b) => b - a);
+  }, [yearCounts, upcomingYear]);
+  const yearRows = useMemo(
+    () => rows.filter((r) => campYearOf(r) === selectedYear),
+    [rows, selectedYear]
+  );
+
   const groups = useMemo(() => {
     const attending: SummerCampRow[] = [];
     const notAttending: SummerCampRow[] = [];
-    for (const r of rows) {
+    for (const r of yearRows) {
       if (r.isNotAttending) notAttending.push(r);
       else attending.push(r);
     }
     return { attending, notAttending };
-  }, [rows]);
+  }, [yearRows]);
 
   // Flip the attendance flag with an optimistic mutate so the row
   // jumps between sections immediately; reverts via re-fetch on
@@ -217,25 +225,22 @@ export default function SummerCampPage() {
   // as the attendance toggle. Separate pending id so both controls on
   // one row can't wedge each other's spinner.
   const [attendSavingId, setAttendSavingId] = useState<number | null>(null);
-  /** Record WHICH camp the student attended. Routed through the
-   *  shared `/api/admin/leads` endpoint so the same echo check covers
-   *  it as every other lead write — the camp-only PATCH route has no
-   *  such verification. */
-  async function setCampYear(row: SummerCampRow, yearId: number) {
+  /** Move a registration to another summer's camp (it leaves this
+   *  year's roster). Routed through the shared `/api/admin/leads`
+   *  endpoint so the same echo check covers it as every other lead
+   *  write — the camp-only PATCH route has no such verification. */
+  async function setCampYear(row: SummerCampRow, year: number) {
+    if (year === campYearOf(row)) return;
     try {
       mutate(
         (curr) =>
           (curr ?? []).map((r) =>
-            r.id === row.id
-              ? { ...r, summer_camp_year_attended: yearId }
-              : r
+            r.id === row.id ? { ...r, camp_year: year } : r
           ),
         { revalidate: false }
       );
       setActive((curr) =>
-        curr && curr.id === row.id
-          ? { ...curr, summer_camp_year_attended: yearId }
-          : curr
+        curr && curr.id === row.id ? { ...curr, camp_year: year } : curr
       );
       const res = await fetch("/api/admin/leads", {
         method: "PATCH",
@@ -243,12 +248,16 @@ export default function SummerCampPage() {
         body: JSON.stringify({
           source: "camp",
           id: row.id,
-          camp_year_attended: yearId,
+          camp_year: year,
         }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(data?.error ?? `Save failed (${res.status})`);
       if (data?.warning) toast.warning(data.warning);
+      else
+        toast.success(
+          `${row.student_name || "Student"} moved to the ${year} camp.`
+        );
       mutate();
     } catch (err) {
       console.error("[SummerCamp.setCampYear]", err);
@@ -323,11 +332,12 @@ export default function SummerCampPage() {
     }
   }
 
+  // Exports the camp year on screen, both sections.
   async function handleExport() {
-    if (exporting || rows.length === 0) return;
+    if (exporting || yearRows.length === 0) return;
     setExporting(true);
     try {
-      await exportSummerCampXlsx(rows);
+      await exportSummerCampXlsx(yearRows, selectedYear || undefined);
     } catch (err) {
       console.error("Failed to export summer camp roster:", err);
       toast.error("Couldn't export the roster.");
@@ -460,19 +470,19 @@ export default function SummerCampPage() {
         ),
     },
     {
-      // WHICH camp they attended. Sits beside the Attended checkbox
-      // because the two are one thought: the box says it happened,
-      // this says which summer. Editable in the row — recording camp
-      // history is bulk work.
-      key: "summer_camp_year_attended",
+      // WHICH summer's camp — the plain year the website filed the
+      // sign-up under. Sits beside the Attended checkbox because the
+      // two are one thought: the box says it happened, this says which
+      // summer. Editable so staff can move a family to another camp.
+      key: "camp_year",
       header: "Camp Year",
       sortable: true,
       width: "w-[10%]",
-      accessor: (row) => yearNameOf(row),
+      accessor: (row) => campYearOf(row),
       render: (row) => (
         <span onClick={(e) => e.stopPropagation()}>
           <Select
-            value={campYearOf(row) > 0 ? String(campYearOf(row)) : "0"}
+            value={campYearOf(row) > 0 ? String(campYearOf(row)) : ""}
             onValueChange={(v) => void setCampYear(row, Number(v))}
           >
             <SelectTrigger
@@ -481,14 +491,14 @@ export default function SummerCampPage() {
                 "h-7 w-full border-transparent bg-transparent px-1.5 text-xs shadow-none hover:border-input hover:bg-white",
                 !campYearOf(row) && "text-muted-foreground"
               )}
+              aria-label={`${row.student_name || "Student"}'s camp year`}
             >
               <SelectValue placeholder="—" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="0">—</SelectItem>
-              {schoolYears.map((y) => (
-                <SelectItem key={y.id} value={String(y.id)}>
-                  {y.year_name}
+              {campYears.map((y) => (
+                <SelectItem key={y} value={String(y)}>
+                  {y}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -622,32 +632,66 @@ export default function SummerCampPage() {
         <div>
           <h1 className="text-2xl font-bold">Summer Camp</h1>
           <p className="text-sm text-muted-foreground">
-            Summer camp registrations. Click a row to see the full student
-            detail — health notes, transportation, and parent contact. Use
-            ✕ to mark a student not attending (undo from the archived
-            section).
+            Summer camp registrations, filed by the summer of the camp.
+            Pick a camp year to see its roster. Click a row to see the
+            full student detail — health notes, transportation, and parent
+            contact. Use ✕ to mark a student not attending (undo from the
+            archived section).
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          className="shrink-0 bg-white"
-          disabled={exporting || rows.length === 0}
-          onClick={() => void handleExport()}
-        >
-          {exporting ? (
-            <Loader2 className="size-4 mr-1.5 animate-spin" />
-          ) : (
-            <Download className="size-4 mr-1.5" />
-          )}
-          Export XLSX
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Select
+            value={String(selectedYear)}
+            onValueChange={(v) => setPickedYear(Number(v))}
+          >
+            <SelectTrigger
+              className="w-[170px] bg-white"
+              aria-label="Camp year"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {campYears.map((y) => (
+                <SelectItem key={y} value={String(y)}>
+                  {y} Camp ({yearCounts.get(y) ?? 0})
+                </SelectItem>
+              ))}
+              {(yearCounts.get(0) ?? 0) > 0 ? (
+                <SelectItem value="0">
+                  No Year ({yearCounts.get(0)})
+                </SelectItem>
+              ) : null}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            variant="outline"
+            className="bg-white"
+            disabled={exporting || yearRows.length === 0}
+            onClick={() => void handleExport()}
+          >
+            {exporting ? (
+              <Loader2 className="size-4 mr-1.5 animate-spin" />
+            ) : (
+              <Download className="size-4 mr-1.5" />
+            )}
+            Export XLSX
+          </Button>
+        </div>
       </div>
 
       {error ? (
         <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm text-muted-foreground">
           Failed to load summer camp registrations:{" "}
           {error instanceof Error ? error.message : "unknown error"}
+        </div>
+      ) : null}
+
+      {!isLoading && !error && yearRows.length === 0 ? (
+        <div className="rounded-lg border border-border bg-white p-4 text-sm text-muted-foreground">
+          {selectedYear
+            ? `No registrations for the ${selectedYear} camp yet.`
+            : "Every registration has a camp year."}
         </div>
       ) : null}
 
@@ -707,10 +751,12 @@ export default function SummerCampPage() {
           active
             ? [
                 {
+                  label: "Camp year",
+                  value: campYearOf(active) ? String(campYearOf(active)) : "",
+                },
+                {
                   label: "Camp attended",
-                  value: active.attended_camp
-                    ? yearNameOf(active) || "Yes (year not recorded)"
-                    : "",
+                  value: active.attended_camp ? "Yes" : "",
                 },
                 { label: "Gender", value: active.gender ?? "" },
                 { label: "Ethnicity", value: active.ethnicity ?? "" },
