@@ -3,19 +3,25 @@ import { revalidateTag } from "next/cache";
 import { noteAuthMode } from "@/lib/xano-runtime";
 import { NextResponse } from "next/server";
 import { emailFromClaims } from "@/lib/family-auth";
+import { hasAppAccess } from "@/lib/faculty-apps";
 
 /**
  * Admin authorization for `/admin/*` pages and `/api/admin/*` routes.
  *
- * Source of truth for who's an admin: Xano's `/teachers_by_admin` endpoint
- * (a different API group from the rest of the app's Xano client, hence
- * the dedicated base URL). It returns staff-with-admin-role records keyed
- * by email. We match the signed-in Clerk user's email against that list.
+ * Source of truth for who's an admin: the staff master list, Xano's
+ * `/teachers` endpoint (a different API group from the rest of the app's
+ * Xano client, hence the dedicated base URL) — every active staff row.
+ * A staff member may use this admin site when their Apply switch says
+ * so, and when they have no switch, when their role is "Admin" — see
+ * `hasAppAccess` in lib/faculty-apps.ts. With no switches stored that is
+ * exactly the old rule (the `/teachers_by_admin` list). We match the
+ * signed-in Clerk user's email against the rows that pass.
  *
- * The list changes rarely (maybe once a quarter when staff turn over), so
- * we cache it in-process for 5 minutes. Worst case after a staff change
- * is a 5-minute window where their access is stale — fine for now. We can
- * add a "Refresh admins" button later if it becomes a pain.
+ * Roles and switches are edited at /admin/faculty, whose saves call
+ * `invalidateAdminCache`: the change applies at once on the server
+ * instance that handled the save, and within the 5-minute cache below
+ * on any other warm instance. An edit made anywhere else (the Xano UI,
+ * another staff app) is picked up within the same 5 minutes.
  */
 
 const ADMIN_API_BASE =
@@ -51,6 +57,8 @@ interface RawTeacher {
   teacherId: string;
   role: string;
   isArchived: boolean;
+  /** Per-app switches — see lib/faculty-apps.ts. */
+  app_access?: unknown;
 }
 
 interface AdminCache {
@@ -86,7 +94,7 @@ async function loadAdmins(): Promise<AdminCache> {
       await new Promise((r) => setTimeout(r, 250));
     }
     try {
-      res = await fetch(`${ADMIN_API_BASE}/teachers_by_admin`, {
+      res = await fetch(`${ADMIN_API_BASE}/teachers`, {
         signal: AbortSignal.timeout(ADMIN_FETCH_TIMEOUT_MS),
         next: { revalidate: ADMIN_TTL_MS / 1000, tags: [ADMIN_LIST_TAG] },
       });
@@ -113,10 +121,17 @@ async function loadAdmins(): Promise<AdminCache> {
       : new Error("Failed to load admin list");
   }
   const raw = (await res.json()) as RawTeacher[];
+  if (!Array.isArray(raw)) {
+    // A 200 that isn't a list would otherwise read as "nobody is an
+    // admin" and sign every admin out for the length of the cache.
+    if (cache) return cache;
+    throw new Error("Admin list came back in an unexpected shape");
+  }
   const byEmail = new Map<string, AdminUser>();
   for (const t of raw) {
     if (t.isArchived) continue;
     if (!t.email) continue;
+    if (!hasAppAccess(t, "apply")) continue;
     const key = t.email.trim().toLowerCase();
     byEmail.set(key, {
       id: t.teacherId || key,
@@ -124,7 +139,9 @@ async function loadAdmins(): Promise<AdminCache> {
       name: `${t.firstName ?? ""} ${t.lastName ?? ""}`.trim() || t.email,
       firstName: t.firstName ?? "",
       lastName: t.lastName ?? "",
-      role: t.role ?? "Admin",
+      // No longer always "Admin": a Teacher or Staff row with the
+      // Apply switch on is in this list too.
+      role: t.role || "Staff",
       teacherId: t.teacherId ?? "",
     });
   }
@@ -146,11 +163,16 @@ async function getAdminCache(): Promise<AdminCache> {
   return inflight;
 }
 
-/** Force a refetch of the admin list (e.g. for a "Refresh admins" admin
- *  action). Drops both the in-memory copy and the Data Cache entry so
- *  the next caller pulls fresh. */
+/** Force a refetch of the admin list (a role, switch, email or archive
+ *  change at /admin/faculty). Expires both the in-memory copy and the
+ *  Data Cache entry so the next caller pulls fresh.
+ *
+ *  The in-memory copy is marked stale, NOT dropped: `loadAdmins` falls
+ *  back to it when Xano doesn't answer. Dropping it meant a slow Xano
+ *  moment right after a staff save had nothing to fall back on and
+ *  500'd every admin route at once. */
 export function invalidateAdminCache() {
-  cache = null;
+  if (cache) cache = { ...cache, fetchedAt: 0 };
   try {
     revalidateTag(ADMIN_LIST_TAG, { expire: 0 });
   } catch {

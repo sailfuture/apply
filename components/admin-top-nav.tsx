@@ -115,6 +115,9 @@ const NAV_ITEMS: NavItem[] = [
     children: [
       { title: "Bus Stops", href: "/admin/bus-stops" },
       { title: "Calendar", href: "/admin/school-calendar" },
+      // The staff master list every staff app reads: roles, app
+      // access, crews, headshots, Toddle.
+      { title: "Faculty & Staff", href: "/admin/faculty" },
       { title: "Laptops", href: "/admin/laptops" },
       { title: "School Years", href: "/admin/school-years" },
       { title: "Store", href: "/admin/store" },

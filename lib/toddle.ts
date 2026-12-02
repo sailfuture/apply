@@ -296,6 +296,115 @@ export async function uploadStudentProfileImage(
 }
 
 // ---------------------------------------------------------------------------
+// Staff
+// ---------------------------------------------------------------------------
+
+/** A staff member as GET /public/v2/staff returns it. Unlike students,
+ *  the list is snake_case; create / update answer in camelCase. */
+export interface ToddleStaff {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  gender?: string | null;
+  profile_image?: string | null;
+  isArchived?: boolean;
+  /** "Teacher", "School Administrator", … — Toddle's own role, which
+   *  this app never writes. */
+  displayRole?: string | null;
+}
+
+/** What create / update accept. `gender` is Toddle's "M" | "F" | "X". */
+export interface ToddleStaffBody {
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+  gender?: string;
+  sourceId?: string;
+}
+
+/** GET /public/v2/staff — every active staff member in the org.
+ *  Toddle rate-limits hard (a 429 locks the token out for 300 s), so
+ *  this is only called from a write, never on a page load. */
+export async function getAllStaff(): Promise<ToddleStaff[]> {
+  const data = await toddleFetch<{ response?: { staff?: ToddleStaff[] } }>(
+    "/public/v2/staff"
+  );
+  return (data.response?.staff ?? []).map((s) => ({ ...s, id: String(s.id) }));
+}
+
+/** POST /public/v2/staff — firstName, lastName and email are required.
+ *  Returns the new Toddle staff id. */
+export async function createStaff(
+  body: ToddleStaffBody & { firstName: string; lastName: string; email: string }
+): Promise<string> {
+  const data = await toddleFetch<{
+    response?: { staff?: { id?: string | number } };
+  }>("/public/v2/staff", { method: "POST", body: JSON.stringify(body) });
+  const id = data.response?.staff?.id;
+  if (id == null || id === "") {
+    throw new Error("Toddle created the staff member but returned no id");
+  }
+  return String(id);
+}
+
+/** PUT /public/v2/staff/:id — only the fields sent are changed. */
+export async function updateStaff(
+  id: string,
+  body: ToddleStaffBody
+): Promise<void> {
+  await toddleFetch(`/public/v2/staff/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+/** PUT /public/v2/staff/:id/archive — the person loses Toddle access
+ *  and drops out of GET /staff. No body. */
+export async function archiveStaff(id: string): Promise<void> {
+  await toddleFetch(`/public/v2/staff/${encodeURIComponent(id)}/archive`, {
+    method: "PUT",
+  });
+}
+
+/** PUT /public/v2/staff/:id/unarchive — restores an archived staff
+ *  member. No body. */
+export async function unarchiveStaff(id: string): Promise<void> {
+  await toddleFetch(`/public/v2/staff/${encodeURIComponent(id)}/unarchive`, {
+    method: "PUT",
+  });
+}
+
+/** PUT /public/v2/staff/:id/profileImageUpload — replaces the staff
+ *  member's Toddle profile photo with a raw base64 image (no data-URI
+ *  prefix). Same shape as the student endpoint, and handled outside
+ *  `toddleFetch` for the same reason. Toddle has no call to REMOVE a
+ *  profile image. */
+export async function uploadStaffProfileImage(
+  id: string,
+  base64Image: string
+): Promise<void> {
+  const res = await fetch(
+    `${getBaseUrl()}/public/v2/staff/${encodeURIComponent(id)}/profileImageUpload`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${getToken()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ base64Image }),
+      cache: "no-store",
+    }
+  );
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      `Toddle profile-image error ${res.status}: ${text.slice(0, 500)}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Parents (family member accounts), contact details, and classes
 // ---------------------------------------------------------------------------
 
