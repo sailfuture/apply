@@ -211,6 +211,8 @@ function shapeStudent(s: XanoStudent) {
     toddle_synced_at: s.toddle_synced_at ?? null,
     school_email: s.school_email ?? "",
     school_password: s.school_password ?? "",
+    /** Photo library sign-in switch on the School Account card. */
+    photo_library_access: s.photo_library_access === true,
     registration_school_years_id: Array.isArray(s.registration_school_years_id)
       ? s.registration_school_years_id
       : [],

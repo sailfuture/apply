@@ -419,6 +419,14 @@ export interface XanoStudent {
   school_email?: string;
   /** Generated initial password (`<F><L>sfa<YYYY>!`). */
   school_password?: string;
+  /** May sign in to the photo library (library.sailfutureacademy.org)
+   *  with `school_email`: this school year's photos plus the People
+   *  face review. Off unless an admin switches it on from the School
+   *  Account card; the library asks GET /api/photo-library/students
+   *  who is on (see lib/photo-library-access.ts). Bool column added
+   *  2026-12-02; the `2GcBXyoA` CRUD derives its inputs from the
+   *  table, so the admin PATCH takes it with no endpoint change. */
+  photo_library_access?: boolean;
 }
 
 export interface XanoApplication {

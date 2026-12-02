@@ -15,6 +15,9 @@ const isPublicRoute = createRouteMatcher([
   // can't present a Clerk session; the route guards itself with the
   // CALENDAR_FEED_TOKEN query secret (404 without it).
   "/api/calendar-feed(.*)",
+  // The photo library's server asking which students may sign in;
+  // the route checks its own PHOTO_LIBRARY_SECRET bearer.
+  "/api/photo-library(.*)",
   // Short pay links from billing SMS — a parent tapping the text is
   // rarely signed in, and the destination (Stripe's hosted invoice
   // page) is unauthenticated by design. Keyed by unguessable Stripe

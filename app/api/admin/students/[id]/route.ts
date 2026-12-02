@@ -203,10 +203,18 @@ export async function PATCH(
       "enrollment_school_years_id",
       "school_email",
       "school_password",
+      // Photo library sign-in — the switch on the School Account
+      // card. The library reads who is on through
+      // GET /api/photo-library/students.
+      "photo_library_access",
     ];
     const patch: Record<string, unknown> = {};
     for (const key of ALLOWED) {
       if (key in body) patch[key] = body[key];
+    }
+    // A switch: anything but true turns it off.
+    if ("photo_library_access" in patch) {
+      patch.photo_library_access = patch.photo_library_access === true;
     }
 
     // Auto-stamp the audit pair for every doc-confirm bool in the
@@ -240,7 +248,8 @@ export async function PATCH(
       // default group's CRUD surface.
       "enrollment_school_years_id" in patch ||
       "school_email" in patch ||
-      "school_password" in patch
+      "school_password" in patch ||
+      "photo_library_access" in patch
     ) {
       touchesAdminGroupFields = true;
     }

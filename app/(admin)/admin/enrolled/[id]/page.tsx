@@ -58,6 +58,8 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Field, FieldLabel } from "@/components/ui/field";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -1336,10 +1338,90 @@ function SchoolAccountCard({
                 email={student.school_email}
               />
             )}
+            <PhotoLibraryAccessRow student={student} onChanged={onChanged} />
           </>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Photo library switch — lets this student sign in to the photo
+ * library (library.sailfutureacademy.org) with their school email:
+ * this school year's photos plus the People face review. Students are
+ * off unless switched on here, and an unenrolled student is off
+ * whatever the switch says. The library asks
+ * GET /api/photo-library/students who is on, so a flip reaches it
+ * within a minute. Saves on flip, like the Retention page's
+ * "Don't count" box.
+ */
+function PhotoLibraryAccessRow({
+  student,
+  onChanged,
+}: {
+  student: AdminEnrolledStudentResponse["student"];
+  onChanged: () => void | Promise<unknown>;
+}) {
+  const [saving, setSaving] = useState(false);
+  // The flipped value, shown until the refreshed student agrees with
+  // it: the refetch right after a save can still carry the old value.
+  const [pending, setPending] = useState<boolean | null>(null);
+  if (pending !== null && !saving && student.photo_library_access === pending) {
+    setPending(null);
+  }
+  const checked = pending ?? student.photo_library_access;
+  const hasEmail = Boolean(student.school_email);
+  const id = `photo-library-${student.id}`;
+
+  async function flip(next: boolean) {
+    setPending(next);
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/admin/students/${student.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ photo_library_access: next }),
+      });
+      const saved = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(saved?.error ?? `Save failed (${res.status})`);
+      }
+      await onChanged();
+      toast.success(
+        next
+          ? `${student.first_name} can sign in to the photo library.`
+          : `${student.first_name} can no longer sign in to the photo library.`
+      );
+    } catch (err) {
+      console.error("[PhotoLibraryAccessRow.flip]", err);
+      setPending(null);
+      toast.error(err instanceof Error ? err.message : "Couldn't save.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-md border px-4 py-3">
+      <div className="space-y-0.5">
+        <Label htmlFor={id} className="text-sm font-medium">
+          Photo library
+        </Label>
+        <p className="text-xs text-muted-foreground">
+          {hasEmail
+            ? "Lets them sign in to library.sailfutureacademy.org with their school email: this school year’s photos, and confirming who is who on the People pages."
+            : "Save a school email first. It’s the account they sign in with."}
+        </p>
+      </div>
+      <Switch
+        id={id}
+        className="mt-1"
+        checked={checked}
+        disabled={saving || !hasEmail}
+        onCheckedChange={(next) => void flip(next)}
+      />
+    </div>
   );
 }
 
