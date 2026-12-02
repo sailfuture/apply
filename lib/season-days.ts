@@ -488,7 +488,8 @@ export function checkSeasonChain(
     const from = (indexOf.get(prev.end) ?? -1) + 1;
     const to = indexOf.get(cur.start) ?? 0;
     const between = sorted.slice(from, to);
-    if (between.length) {
+    const missedSchool = between.filter(canBeChangeover);
+    if (missedSchool.length) {
       issues.push({
         key: `gap:${prev.id}:${cur.id}`,
         level: "warning",
@@ -496,8 +497,12 @@ export function checkSeasonChain(
         seasonId: prev.id,
         otherSeasonId: cur.id,
         dates: between.map((d) => d.date),
-        message: `${listDates(between.map((d) => d.date))} would belong to no season — ${nameOf(prev.id)} ends ${shortDate(prev.end)} and ${nameOf(cur.id)} doesn't start until ${shortDate(cur.start)}.`,
+        message: `${listDates(missedSchool.map((d) => d.date))} ${missedSchool.length === 1 ? "is a school day that belongs" : "are school days that belong"} to no season — ${nameOf(prev.id)} ends ${shortDate(prev.end)} and ${nameOf(cur.id)} doesn't start until ${shortDate(cur.start)}.`,
       });
+    } else if (between.length) {
+      // Only a weekend or a break between them (Friday → Monday,
+      // Thanksgiving week): nothing in session goes unclaimed, so the
+      // boundary is a natural one, not a hole in the chain.
     } else {
       // Only worth flagging when a changeover was actually possible.
       // Seasons meeting either side of a holiday can't share a date —
@@ -735,4 +740,196 @@ export function planSeasonRenumber<T extends NumberedSeason>({
     }
   }
   return renames;
+}
+
+/* ── Picking a range ──────────────────────────────────────────────── */
+
+/** "2026-09-04" + 14 → "2026-09-18", in UTC so no timezone can move it. */
+export function addDaysIso(iso: string, n: number): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const t = new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1) + n * 86_400_000);
+  return t.toISOString().slice(0, 10);
+}
+
+/** Calendar days from `a` to `b` (b − a). */
+export function daysBetweenIso(a: string, b: string): number {
+  const ms = (iso: string) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    return Date.UTC(y, (m ?? 1) - 1, d ?? 1);
+  };
+  return Math.round((ms(b) - ms(a)) / 86_400_000);
+}
+
+/** What a date can be for the season being edited. */
+export interface SeasonDayAvailability {
+  /** No other season holds any part of it. */
+  free: boolean;
+  /** Another season's last day — this one can come in mid-day on it. */
+  asStart: boolean;
+  /** Another season's first day — this one can hand over mid-day on it. */
+  asEnd: boolean;
+  /** Other seasons holding part of the day. */
+  heldBy: number[];
+}
+
+/**
+ * Which dates a season's range may use without touching anyone else's
+ * days. A day another season holds is off limits, except at the two
+ * ends of the range, where a school day can be shared as a changeover
+ * (the previous season's last day, the next season's first) — the same
+ * rule `changeoverPartners` applies when the range is written.
+ */
+export function seasonDayAvailability(
+  days: XanoSchoolCalendarDay[],
+  seasonId: number
+): Map<string, SeasonDayAvailability> {
+  const spans = seasonSpans(days, seasonId);
+  const out = new Map<string, SeasonDayAvailability>();
+  for (const d of days) {
+    const heldBy = [seasonAmOf(d), seasonPmOf(d)].filter(
+      (id) => id > 0 && id !== seasonId
+    );
+    const only = heldBy.length === 1 ? heldBy[0] : 0;
+    const span = only ? spans.get(only) : undefined;
+    const shareable = Boolean(span) && canBeChangeover(d);
+    out.set(d.date, {
+      free: heldBy.length === 0,
+      asStart:
+        shareable &&
+        seasonAmOf(d) === only &&
+        span!.end === d.date &&
+        span!.start < d.date,
+      asEnd: shareable && span!.start === d.date && span!.end > d.date,
+      heldBy,
+    });
+  }
+  return out;
+}
+
+/** Can `[start, end]` be this season's range — every day strictly
+ *  inside it free, the ends free or shareable? */
+export function canSpanRange(
+  days: XanoSchoolCalendarDay[],
+  avail: Map<string, SeasonDayAvailability>,
+  start: string,
+  end: string
+): boolean {
+  if (!start || !end || end < start) return false;
+  const a = avail.get(start);
+  const b = avail.get(end);
+  if (!a || !b) return false;
+  if (!(a.free || a.asStart)) return false;
+  if (start !== end && !(b.free || b.asEnd)) return false;
+  for (const d of days) {
+    if (d.date <= start || d.date >= end) continue;
+    if (!avail.get(d.date)?.free) return false;
+  }
+  return true;
+}
+
+/**
+ * Where the next season in a term most likely goes: it picks up where
+ * the term's latest season leaves off — on that season's last day as a
+ * mid-day changeover when it's a school day nobody else shares, else on
+ * the next open school day — and runs as long as that season did (two
+ * weeks for a term's first season), stopping early at the next season's
+ * first day or the end of the term. Null when the term has no open
+ * school day left.
+ */
+export function suggestSeasonRange({
+  days,
+  seasonId,
+  termStart,
+  termEnd,
+  termSeasonIds,
+}: {
+  days: XanoSchoolCalendarDay[];
+  seasonId: number;
+  termStart: string;
+  termEnd: string;
+  /** The other seasons linked to the same term. */
+  termSeasonIds: number[];
+}): { start: string; end: string } | null {
+  const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
+  const inTerm = sorted.filter(
+    (d) =>
+      (!termStart || d.date >= termStart) && (!termEnd || d.date <= termEnd)
+  );
+  if (!inTerm.length) return null;
+  const avail = seasonDayAvailability(sorted, seasonId);
+  const spans = seasonSpans(sorted, seasonId);
+
+  let prev: { start: string; end: string } | null = null;
+  for (const id of termSeasonIds) {
+    const sp = spans.get(id);
+    if (sp && (!prev || sp.end > prev.end)) prev = sp;
+  }
+
+  let start = "";
+  if (prev && avail.get(prev.end)?.asStart) start = prev.end;
+  else {
+    const open = inTerm.find(
+      (d) =>
+        (!prev || d.date > prev.end) &&
+        avail.get(d.date)?.free &&
+        canBeChangeover(d)
+    );
+    start = open?.date ?? "";
+  }
+  if (!start) return null;
+
+  // Same length as the season before; a term's first season runs to the
+  // Friday a week and a half out (Mon + 13 days lands on a Sunday, and
+  // the walk below steps back to the last school day).
+  const length = prev ? Math.max(daysBetweenIso(prev.start, prev.end), 1) : 13;
+  const target = addDaysIso(start, length);
+
+  let end = start;
+  for (const d of inTerm) {
+    if (d.date <= start) continue;
+    if (d.date > target) break;
+    const a = avail.get(d.date);
+    if (a?.free) {
+      if (canBeChangeover(d)) end = d.date;
+      continue;
+    }
+    if (a?.asEnd) end = d.date;
+    break;
+  }
+  return { start, end };
+}
+
+/** "Season N" for a season starting on `start` in a term: one more than
+ *  the term's other seasons that start before it — the number the sync's
+ *  renumber gives it, so the name shown before saving is the one it
+ *  ends up with. */
+export function autoSeasonName({
+  days,
+  seasons,
+  seasonId,
+  termId,
+  start,
+}: {
+  days: XanoSchoolCalendarDay[];
+  seasons: NumberedSeason[];
+  seasonId: number;
+  termId: number;
+  start: string;
+}): string {
+  const starts = seasonStartDates(days);
+  let n = 1;
+  for (const s of seasons) {
+    if (s.id === seasonId) continue;
+    if ((Number(s.registration_academic_terms_id) || 0) !== termId) continue;
+    const st = starts.get(s.id);
+    if (!start || (st && st < start) || (st === start && s.id < seasonId))
+      n += 1;
+  }
+  return `Season ${n}`;
+}
+
+/** True when a name is one of ours ("Season 3") rather than a custom
+ *  one someone typed — only those get renumbered. */
+export function isAutoSeasonName(name: string): boolean {
+  return AUTO_NAME.test(name.trim());
 }

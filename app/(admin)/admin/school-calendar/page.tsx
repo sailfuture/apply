@@ -75,13 +75,25 @@ import { adminFetcher } from "@/lib/admin-fetcher";
 import {
   DEFAULT_HANDOFF_MINUTES,
   NEW_SEASON_ID,
+  autoSeasonName,
+  canBeChangeover,
+  canSpanRange,
   changeoverPartners,
   checkSeasonChain,
+  daysBetweenIso,
+  isAutoSeasonName,
   previewSeasonSave,
   seasonAmOf,
+  seasonDayAvailability,
   seasonHandoffOf,
   seasonPmOf,
+  seasonSpans,
+  suggestSeasonRange,
 } from "@/lib/season-days";
+import {
+  RangeCalendar,
+  type RangeCalendarDayInfo,
+} from "@/components/admin/range-calendar";
 import { cn } from "@/lib/utils";
 import type { SchoolCalendarResponse } from "@/app/api/admin/school-calendar/route";
 import type { SeasonSyncResponse } from "@/app/api/admin/academic-seasons/sync/route";
@@ -1785,9 +1797,11 @@ function FlagSwitch({
  *  runs are the ones that found something — days still stamped with a
  *  deleted season, names out of order, a season the school apps were
  *  still showing dates for. */
+function plural(n: number, one: string): string {
+  return `${n} ${one}${n === 1 ? "" : "s"}`;
+}
+
 function describeSeasonSync(result: SeasonSyncResponse): string {
-  const plural = (n: number, one: string) =>
-    `${n} ${one}${n === 1 ? "" : "s"}`;
   const found = result.published?.seasons_found ?? 0;
   const head = result.published
     ? `${plural(found, "season")} sent to the school apps`
@@ -2349,6 +2363,8 @@ function TermsSeasonsDialog({
         <TermEditDialog
           key={termEdit.existing?.id ?? 0}
           yearId={yearId}
+          terms={terms}
+          days={days}
           existing={termEdit.existing}
           onDone={(saved) => {
             setTermEdit(null);
@@ -2472,28 +2488,96 @@ function TermsSeasonsDialog({
   );
 }
 
-/** Small modal for adding/editing one academic term. */
+/**
+ * Small modal for adding/editing one academic term. A new term is
+ * pre-filled as the next "Term N", starting on the first school day
+ * after the latest term ends; days inside the year's other terms are
+ * blocked in the picker so two terms can't overlap.
+ */
 function TermEditDialog({
   yearId,
+  terms,
+  days,
   existing,
   onDone,
 }: {
   yearId: number;
+  /** The year's terms — the next number, and the dates to keep clear. */
+  terms: XanoAcademicTerm[];
+  days: XanoSchoolCalendarDay[];
   /** Null = creating a new term. */
   existing: XanoAcademicTerm | null;
   onDone: (saved: boolean) => void;
 }) {
-  const [name, setName] = useState(existing?.term_name ?? "");
-  const [startDate, setStartDate] = useState(existing?.start_date ?? "");
+  const others = useMemo(
+    () =>
+      terms.filter(
+        (t) => t.id !== existing?.id && t.start_date && t.end_date
+      ),
+    [terms, existing?.id]
+  );
+  const [initial] = useState(() => {
+    if (existing) {
+      return {
+        name: existing.term_name ?? "",
+        start: existing.start_date ?? "",
+      };
+    }
+    const numbers = terms
+      .map((t) => /^term\s+(\d+)$/i.exec(t.term_name?.trim() ?? "")?.[1])
+      .filter(Boolean)
+      .map(Number);
+    const next = (numbers.length ? Math.max(...numbers) : terms.length) + 1;
+    const lastEnd = others.reduce(
+      (m, t) => ((t.end_date ?? "") > m ? (t.end_date ?? "") : m),
+      ""
+    );
+    const firstSchool = days.find(
+      (d) => (!lastEnd || d.date > lastEnd) && canBeChangeover(d)
+    );
+    // No school day left after the last term → nothing to suggest.
+    return { name: `Term ${next}`, start: firstSchool?.date ?? "" };
+  });
+  const [name, setName] = useState(initial.name);
+  const [startDate, setStartDate] = useState(initial.start);
   const [endDate, setEndDate] = useState(existing?.end_date ?? "");
   const [active, setActive] = useState(existing?.isActive === true);
   const [saving, setSaving] = useState(false);
 
   const rangeInvalid = Boolean(startDate && endDate && endDate < startDate);
+  const dayByDate = useMemo(
+    () => new Map(days.map((d) => [d.date, d])),
+    [days]
+  );
+  const termOn = (iso: string) =>
+    others.find(
+      (t) => (t.start_date as string) <= iso && iso <= (t.end_date as string)
+    );
+  let min = days[0]?.date || "";
+  let max = days[days.length - 1]?.date || "";
+  if (existing?.start_date && (!min || existing.start_date < min))
+    min = existing.start_date;
+  if (existing?.end_date && (!max || existing.end_date > max))
+    max = existing.end_date;
+  const overlapping = (s: string, e: string) =>
+    others.find(
+      (t) => (t.start_date as string) <= e && (t.end_date as string) >= s
+    );
+  const clash =
+    startDate && endDate && !rangeInvalid
+      ? overlapping(startDate, endDate)
+      : undefined;
+  const schoolDays =
+    startDate && endDate && !rangeInvalid
+      ? days.filter(
+          (d) =>
+            d.date >= startDate && d.date <= endDate && d.type === "School"
+        ).length
+      : 0;
 
   async function save() {
     const trimmed = name.trim();
-    if (!trimmed || saving || rangeInvalid) return;
+    if (!trimmed || saving || rangeInvalid || clash) return;
     setSaving(true);
     try {
       const res = await fetch(
@@ -2539,7 +2623,7 @@ function TermEditDialog({
           </DialogTitle>
           <DialogDescription>
             Term name, date range, and whether it&rsquo;s the active
-            term.
+            term. Dates already inside another term are blocked.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
@@ -2549,30 +2633,41 @@ function TermEditDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="Term 1"
-              autoFocus
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs">Starts</Label>
-              <Input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Ends</Label>
-              <Input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-              />
-            </div>
-          </div>
-          {rangeInvalid ? (
+          <RangeCalendar
+            start={startDate}
+            end={endDate}
+            onChange={(s, e) => {
+              setStartDate(s);
+              setEndDate(e);
+            }}
+            min={min || undefined}
+            max={max || undefined}
+            dayInfo={(iso) => {
+              const other = termOn(iso);
+              const d = dayByDate.get(iso);
+              return {
+                blocked: Boolean(other),
+                off: d ? !canBeChangeover(d) : false,
+                title: other?.term_name,
+              };
+            }}
+            canStart={(iso) => !termOn(iso)}
+            canEnd={(s, iso) => iso >= s && !overlapping(s, iso)}
+          />
+          <p className="text-[11px] text-muted-foreground">
+            {startDate && endDate && !rangeInvalid
+              ? `${plural(schoolDays, "school day")} · ${plural(daysBetweenIso(startDate, endDate) + 1, "calendar day")}`
+              : startDate
+                ? "Now pick the term's last day."
+                : "Pick the first day, then the last."}
+          </p>
+          {clash ? (
             <p className="text-xs text-red-600">
-              End date can&rsquo;t be before the start date.
+              Overlaps {clash.term_name} (
+              {fmtShortDate(clash.start_date as string)} –{" "}
+              {fmtShortDate(clash.end_date as string)}).
             </p>
           ) : null}
           {existing && (existing.start_date || existing.end_date) ? (
@@ -2605,7 +2700,7 @@ function TermEditDialog({
           <Button
             size="sm"
             onClick={() => void save()}
-            disabled={saving || !name.trim() || rangeInvalid}
+            disabled={saving || !name.trim() || rangeInvalid || Boolean(clash)}
           >
             {saving ? (
               <>
@@ -2627,13 +2722,18 @@ function TermEditDialog({
  * drives the calendar-day assignment: saving stamps `seasons_id` on
  * every day row in the range (via the season's /days endpoint) and
  * clears rows that fell out of it, so the season always reflects the
- * selected dates. Both dates blank = clear the assignment.
+ * selected dates.
  *
- * Endpoints may overlap the neighbouring season — a season that ends
- * at 10:30am as the next one starts really does share that date. When
- * the picked start (or end) lands on a day another season already
- * runs through, the day is split instead of stolen and a changeover
- * time appears for it.
+ * Nobody types a name: seasons are "Season N" in calendar order within
+ * their term (the sync renumbers them after every save), so the dialog
+ * just shows the number the picked dates give it. A new season opens
+ * on the term the year's latest season sits in (or the next one, once
+ * that term is full), starting where that season leaves off and
+ * running as long as it did — usually one click from right.
+ *
+ * Days other seasons hold are blocked in the picker. The one exception
+ * is a range's two ends, which may share a neighbour's first or last
+ * school day as a mid-day changeover; a changeover time appears for it.
  */
 function SeasonEditDialog({
   yearId,
@@ -2656,26 +2756,108 @@ function SeasonEditDialog({
    *  does. */
   onDone: (saved: boolean) => void | Promise<unknown>;
 }) {
+  const selfId = existing?.id ?? NEW_SEASON_ID;
   // Days currently assigned to this season, either slot (days arrive
-  // date-sorted), seeding the range inputs with its present span.
+  // date-sorted), seeding the range with its present span.
   const assigned = existing
     ? days.filter(
         (d) =>
           seasonAmOf(d) === existing.id || seasonPmOf(d) === existing.id
       )
     : [];
-  const [name, setName] = useState(existing?.name ?? "");
-  const [termId, setTermId] = useState(
-    String(existing?.registration_academic_terms_id || 0)
-  );
-  const [startDate, setStartDate] = useState(assigned[0]?.date ?? "");
-  const [endDate, setEndDate] = useState(
-    assigned[assigned.length - 1]?.date ?? ""
-  );
-  const [saving, setSaving] = useState(false);
 
-  const minDate = days[0]?.date;
-  const maxDate = days[days.length - 1]?.date;
+  const sortedTerms = useMemo(
+    () =>
+      [...terms].sort((a, b) =>
+        (a.start_date || "9999").localeCompare(b.start_date || "9999")
+      ),
+    [terms]
+  );
+  const termById = useMemo(
+    () => new Map(terms.map((t) => [t.id, t])),
+    [terms]
+  );
+  const suggestFor = (tid: number) => {
+    const t = termById.get(tid);
+    return suggestSeasonRange({
+      days,
+      seasonId: selfId,
+      termStart: t?.start_date ?? "",
+      termEnd: t?.end_date ?? "",
+      termSeasonIds: seasons
+        .filter((s) => s.registration_academic_terms_id === tid && s.id !== selfId)
+        .map((s) => s.id),
+    });
+  };
+
+  const [initial] = useState(() => {
+    if (existing) {
+      return {
+        termId: String(existing.registration_academic_terms_id || 0),
+        start: assigned[0]?.date ?? "",
+        end: assigned[assigned.length - 1]?.date ?? "",
+      };
+    }
+    // Carry on from the year's latest season: its term while there's
+    // room left in it, else the next term that has some.
+    const spans = seasonSpans(days, selfId);
+    let latest: { termId: number; end: string } | null = null;
+    for (const s of seasons) {
+      const sp = spans.get(s.id);
+      if (!sp || !termById.has(s.registration_academic_terms_id)) continue;
+      if (!latest || sp.end > latest.end) {
+        latest = { termId: s.registration_academic_terms_id, end: sp.end };
+      }
+    }
+    const from = latest
+      ? Math.max(sortedTerms.findIndex((t) => t.id === latest.termId), 0)
+      : 0;
+    // A term with only a day or two left over (the last day after its
+    // final season) is treated as full — the next season most likely
+    // belongs to the following term. Picking the term back still offers
+    // the leftover days.
+    let leftover: { termId: string; start: string; end: string } | null =
+      null;
+    for (const t of sortedTerms.slice(from)) {
+      const r = suggestFor(t.id);
+      if (!r) continue;
+      const school = days.filter(
+        (d) => d.date >= r.start && d.date <= r.end && canBeChangeover(d)
+      ).length;
+      if (school >= 3) return { termId: String(t.id), ...r };
+      leftover ??= { termId: String(t.id), ...r };
+    }
+    if (leftover) return leftover;
+    return {
+      termId: String(latest?.termId ?? sortedTerms[0]?.id ?? 0),
+      start: "",
+      end: "",
+    };
+  });
+  const [termId, setTermId] = useState(initial.termId);
+  const [startDate, setStartDate] = useState(initial.start);
+  const [endDate, setEndDate] = useState(initial.end);
+  const [saving, setSaving] = useState(false);
+  // Remounts the picker on a term switch, so it opens on the new dates.
+  const [pickerKey, setPickerKey] = useState(0);
+
+  const term = termById.get(Number(termId));
+  const noRoom = useMemo(
+    () => !existing && !suggestFor(Number(termId)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [existing, termId, days, seasons]
+  );
+
+  function changeTerm(v: string) {
+    setTermId(v);
+    if (existing) return;
+    // A new season follows the chosen term's own latest season.
+    const r = suggestFor(Number(v));
+    setStartDate(r?.start ?? "");
+    setEndDate(r?.end ?? "");
+    setPickerKey((k) => k + 1);
+  }
+
   const halfRange = Boolean(startDate) !== Boolean(endDate);
   const rangeInvalid =
     halfRange || Boolean(startDate && endDate && endDate < startDate);
@@ -2690,9 +2872,6 @@ function SeasonEditDialog({
         ).length
       : 0;
 
-  // Which endpoints the picked range shares with a neighbouring
-  // season — planned through the same module the /days endpoint uses,
-  // so what the dialog promises is what gets written.
   const seasonNameById = useMemo(
     () => new Map(seasons.map((s) => [s.id, s.name])),
     [seasons]
@@ -2702,15 +2881,82 @@ function SeasonEditDialog({
       new Map(seasons.map((s) => [s.id, s.registration_academic_terms_id])),
     [seasons]
   );
+
+  // The name the picked dates give it — what the renumber will write.
+  // A season someone deliberately named keeps its name.
+  const autoName = autoSeasonName({
+    days,
+    seasons,
+    seasonId: selfId,
+    termId: Number(termId) || 0,
+    start: startDate,
+  });
+  const displayName =
+    existing && !isAutoSeasonName(existing.name) ? existing.name : autoName;
+
+  // What each date can be for this season, and how far the picker may
+  // roam: the linked term's dates (plus wherever the season already
+  // sits, so a legacy range can still be kept).
+  const avail = useMemo(
+    () => seasonDayAvailability(days, selfId),
+    [days, selfId]
+  );
+  const dayByDate = useMemo(
+    () => new Map(days.map((d) => [d.date, d])),
+    [days]
+  );
+  let winStart = term?.start_date || days[0]?.date || "";
+  let winEnd = term?.end_date || days[days.length - 1]?.date || "";
+  if (assigned.length) {
+    if (assigned[0].date < winStart) winStart = assigned[0].date;
+    const last = assigned[assigned.length - 1].date;
+    if (last > winEnd) winEnd = last;
+  }
+  const inWindow = (iso: string) =>
+    (!winStart || iso >= winStart) && (!winEnd || iso <= winEnd);
+
+  const nameWithTerm = (id: number) => {
+    const name = seasonNameById.get(id) ?? `Season #${id}`;
+    const t = termById.get(seasonTermById.get(id) ?? 0);
+    return t && t.id !== Number(termId) ? `${name} (${t.term_name})` : name;
+  };
+
+  function dayInfo(iso: string): RangeCalendarDayInfo {
+    const d = dayByDate.get(iso);
+    const a = avail.get(iso);
+    if (!d || !a) return { blocked: true, title: "Not on this year's calendar" };
+    const off = !canBeChangeover(d);
+    if (!inWindow(iso)) {
+      return {
+        blocked: true,
+        off,
+        title: term ? `Outside ${term.term_name}` : undefined,
+      };
+    }
+    const held = a.heldBy.map(nameWithTerm).join(" → ");
+    if (a.free) return { off, title: off ? String(d.type) : undefined };
+    if (a.asStart || a.asEnd) {
+      return {
+        off,
+        shared: true,
+        title: `${held} — can be shared as a changeover day`,
+      };
+    }
+    return { blocked: true, off, title: held };
+  }
+
+  // Which endpoints the picked range shares with a neighbouring
+  // season — planned through the same module the /days endpoint uses,
+  // so what the dialog promises is what gets written.
   const { start: shareStartWith, end: shareEndWith } = useMemo(
     () =>
       changeoverPartners({
         days,
-        seasonId: existing?.id ?? 0,
+        seasonId: selfId,
         start: startDate,
         end: endDate,
       }),
-    [days, existing?.id, startDate, endDate]
+    [days, selfId, startDate, endDate]
   );
 
   // Changeovers all happen at the same hour here, so the pickers open
@@ -2730,44 +2976,43 @@ function SeasonEditDialog({
   // endpoint refuses on, so the dialog can't promise a save the server
   // will reject. A season being created has no id yet, so it previews
   // under NEW_SEASON_ID.
-  const previewId = existing?.id ?? NEW_SEASON_ID;
   const preview = useMemo(
     () =>
       rangeInvalid
         ? null
         : previewSeasonSave({
             days,
-            seasonId: previewId,
+            seasonId: selfId,
             start: startDate || null,
             end: endDate || null,
             handoffStart: timeInputToMinutes(startHandoff),
             handoffEnd: timeInputToMinutes(endHandoff),
             nameOf: (id) =>
-              id === previewId
-                ? name.trim() || "This season"
+              id === selfId
+                ? displayName
                 : (seasonNameById.get(id) ?? `Season #${id}`),
             termOf: (id) =>
-              id === previewId ? Number(termId) : (seasonTermById.get(id) ?? 0),
+              id === selfId ? Number(termId) : (seasonTermById.get(id) ?? 0),
           }),
     [
       days,
-      previewId,
+      selfId,
       startDate,
       endDate,
       startHandoff,
       endHandoff,
       rangeInvalid,
-      name,
+      displayName,
       seasonNameById,
       termId,
       seasonTermById,
     ]
   );
   const blocked = preview?.blocked === true;
+  const needsDates = !existing && !(startDate && endDate);
 
   async function save() {
-    const trimmed = name.trim();
-    if (!trimmed || saving || rangeInvalid || blocked) return;
+    if (saving || rangeInvalid || blocked || needsDates) return;
     setSaving(true);
     try {
       const res = await fetch(
@@ -2778,7 +3023,7 @@ function SeasonEditDialog({
           method: existing ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            name: trimmed,
+            name: displayName,
             registration_academic_terms_id: Number(termId) || 0,
             ...(existing
               ? {}
@@ -2831,7 +3076,9 @@ function SeasonEditDialog({
           return;
         }
       }
-      toast.success(existing ? "Season updated." : "Season added.");
+      toast.success(
+        existing ? `${displayName} updated.` : `${displayName} added.`
+      );
       await onDone(true);
     } catch (err) {
       console.error("Failed to save season:", err);
@@ -2843,37 +3090,34 @@ function SeasonEditDialog({
     }
   }
 
+  const calendarDays =
+    startDate && endDate && endDate >= startDate
+      ? daysBetweenIso(startDate, endDate) + 1
+      : 0;
+
   return (
     <Dialog open onOpenChange={(o) => !saving && !o && onDone(false)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {existing ? `Edit ${existing.name}` : "New season"}
+            {existing ? `Edit ${existing.name}` : `New season · ${displayName}`}
           </DialogTitle>
           <DialogDescription>
-            Name the season, link it to a term, and pick the calendar
-            dates it covers.
+            {existing && !isAutoSeasonName(existing.name)
+              ? "Pick the term and the days this season covers."
+              : "Pick the term and the days it covers — seasons are numbered automatically in calendar order within their term."}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label className="text-xs">Name</Label>
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Season 1"
-              autoFocus
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label className="text-xs">Linked term</Label>
-            <Select value={termId} onValueChange={setTermId}>
+            <Label className="text-xs">Term</Label>
+            <Select value={termId} onValueChange={changeTerm}>
               <SelectTrigger className="w-full bg-white">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="0">Not linked</SelectItem>
-                {terms.map((t) => (
+                {sortedTerms.map((t) => (
                   <SelectItem key={t.id} value={String(t.id)}>
                     {t.term_name}
                     {t.start_date && t.end_date
@@ -2884,28 +3128,67 @@ function SeasonEditDialog({
               </SelectContent>
             </Select>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label className="text-xs">Starts</Label>
-              <Input
-                type="date"
-                value={startDate}
-                min={minDate}
-                max={maxDate}
-                onChange={(e) => setStartDate(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-xs">Ends</Label>
-              <Input
-                type="date"
-                value={endDate}
-                min={minDate}
-                max={maxDate}
-                onChange={(e) => setEndDate(e.target.value)}
-              />
-            </div>
+
+          <RangeCalendar
+            key={pickerKey}
+            start={startDate}
+            end={endDate}
+            onChange={(s, e) => {
+              setStartDate(s);
+              setEndDate(e);
+            }}
+            min={winStart || undefined}
+            max={winEnd || undefined}
+            dayInfo={dayInfo}
+            canStart={(iso) => {
+              const a = avail.get(iso);
+              return inWindow(iso) && Boolean(a && (a.free || a.asStart));
+            }}
+            canEnd={(s, iso) =>
+              inWindow(iso) && canSpanRange(days, avail, s, iso)
+            }
+            startNote={
+              shareStartWith
+                ? `from ${fmtMinutes(timeInputToMinutes(startHandoff))}`
+                : undefined
+            }
+            endNote={
+              shareEndWith
+                ? `until ${fmtMinutes(timeInputToMinutes(endHandoff))}`
+                : undefined
+            }
+          />
+
+          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            {startDate && endDate && endDate >= startDate ? (
+              <span>
+                {plural(schoolDaysInRange, "school day")} ·{" "}
+                {plural(calendarDays, "calendar day")}
+              </span>
+            ) : halfRange ? (
+              <span className="text-foreground">
+                Now pick the season&rsquo;s last day.
+              </span>
+            ) : noRoom ? (
+              <span className="text-amber-700">
+                Every school day in {term?.term_name ?? "this term"} already
+                belongs to a season.
+              </span>
+            ) : (
+              <span>Pick the first day, then the last.</span>
+            )}
+            <span className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <span className="size-1.5 rounded-full bg-amber-500" />
+                changeover
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-3 rounded-sm bg-muted" />
+                other season
+              </span>
+            </span>
           </div>
+
           {/* Changeover times — one picker per shared endpoint. */}
           {shareStartWith ? (
             <div className="flex items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50/60 px-3 py-2">
@@ -2967,54 +3250,51 @@ function SeasonEditDialog({
               ))}
             </div>
           ) : null}
-          {halfRange ? (
-            <p className="text-xs text-red-600">
-              Set both dates — or leave both blank to clear the
-              season&rsquo;s days.
-            </p>
-          ) : startDate && endDate && endDate < startDate ? (
-            <p className="text-xs text-red-600">
-              End date can&rsquo;t be before the start date.
-            </p>
-          ) : startDate && endDate ? (
-            <p className="text-[11px] text-muted-foreground">
-              Assigns every calendar day in this range to the season
-              ({schoolDaysInRange} school days). Days inside the range
-              move here from other seasons; the first and last day are
-              shared with the neighbouring season instead when it runs
-              through them.
-            </p>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">
-              The season&rsquo;s dates come from the calendar days
-              assigned to it.
-            </p>
-          )}
         </div>
-        <DialogFooter>
-          <Button
-            variant="outline"
-            size="sm"
-            className="bg-white"
-            disabled={saving}
-            onClick={() => onDone(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => void save()}
-            disabled={saving || !name.trim() || rangeInvalid || blocked}
-          >
-            {saving ? (
-              <>
-                <Loader2 className="size-3.5 mr-1.5 animate-spin" />
-                Saving
-              </>
-            ) : (
-              "Save"
-            )}
-          </Button>
+        <DialogFooter className="sm:justify-between">
+          {existing && (startDate || endDate) ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground"
+              disabled={saving}
+              onClick={() => {
+                setStartDate("");
+                setEndDate("");
+              }}
+            >
+              Clear dates
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="bg-white"
+              disabled={saving}
+              onClick={() => onDone(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => void save()}
+              disabled={saving || rangeInvalid || blocked || needsDates}
+            >
+              {saving ? (
+                <>
+                  <Loader2 className="size-3.5 mr-1.5 animate-spin" />
+                  Saving
+                </>
+              ) : existing ? (
+                "Save"
+              ) : (
+                `Add ${displayName}`
+              )}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>
