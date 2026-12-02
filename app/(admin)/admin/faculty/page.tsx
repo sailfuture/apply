@@ -55,7 +55,15 @@ export default function AdminFacultyPage() {
     const q = query.trim().toLowerCase().replace(APOSTROPHE_VARIANTS, "'");
     if (!q) return staff;
     return staff.filter((s) =>
-      [s.name, s.email, s.role, s.crewName ?? "", s.department, s.cardName]
+      [
+        s.name,
+        s.email,
+        s.role,
+        s.position,
+        s.crewName ?? "",
+        s.department,
+        s.cardName,
+      ]
         .join(" ")
         .toLowerCase()
         .replace(APOSTROPHE_VARIANTS, "'")
@@ -258,16 +266,17 @@ function StaffCard({
           <Table className="table-fixed text-sm">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[28%] pl-4">Name</TableHead>
-                <TableHead className="w-[32%]">Email</TableHead>
-                <TableHead className="w-[12%]">Role</TableHead>
+                <TableHead className="w-[25%] pl-4">Name</TableHead>
+                <TableHead className="w-[27%]">Email</TableHead>
+                <TableHead className="w-[10%]">Role</TableHead>
+                <TableHead className="w-[14%]">Position</TableHead>
                 {columns === "active" ? (
                   <>
-                    <TableHead className="w-[14%]">Crew</TableHead>
-                    <TableHead className="w-[14%] pr-4">Toddle</TableHead>
+                    <TableHead className="w-[12%]">Crew</TableHead>
+                    <TableHead className="w-[12%] pr-4">Toddle</TableHead>
                   </>
                 ) : (
-                  <TableHead className="w-[28%] pr-4" />
+                  <TableHead className="w-[24%] pr-4" />
                 )}
               </TableRow>
             </TableHeader>
@@ -288,6 +297,7 @@ function StaffCard({
                     {s.email || "—"}
                   </TableCell>
                   <TableCell>{s.role || "—"}</TableCell>
+                  <TableCell className="truncate">{s.position || "—"}</TableCell>
                   {columns === "active" ? (
                     <>
                       <TableCell>{s.crewName ?? "—"}</TableCell>

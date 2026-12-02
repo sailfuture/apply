@@ -12,7 +12,7 @@ import {
   type CrewOption,
   type FacultyMember,
 } from "@/lib/faculty";
-import { isStaffRole } from "@/lib/faculty-apps";
+import { isStaffPosition, isStaffRole } from "@/lib/faculty-apps";
 import { connectToToddle, type ToddleConnectOutcome } from "@/lib/faculty-sync";
 import { isGoogleAdminConfigured } from "@/lib/google-admin";
 import { isToddleConfigured } from "@/lib/toddle";
@@ -102,6 +102,13 @@ export async function POST(req: NextRequest) {
     if (!isStaffRole(role)) {
       return NextResponse.json({ error: "Pick a role." }, { status: 400 });
     }
+    const position = body.position ?? "";
+    if (position !== "" && !isStaffPosition(position)) {
+      return NextResponse.json(
+        { error: "Pick a position, or leave it not set." },
+        { status: 400 }
+      );
+    }
 
     const { rows, crewNameById } = await loadFaculty();
     const existing = rows.find(
@@ -121,7 +128,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let row = await createTeacher({ firstName, lastName, email, role });
+    let row = await createTeacher({
+      firstName,
+      lastName,
+      email,
+      role,
+      position,
+    });
 
     // Connecting is best-effort: the person is on the list either way,
     // and "Connect to Toddle" on their sheet retries it.

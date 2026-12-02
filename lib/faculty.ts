@@ -55,6 +55,9 @@ export interface XanoTeacher {
   email?: string | null;
   phone?: string | null;
   role?: string | null;
+  /** "Senior Teacher" | "Teacher" | "AmeriCorps" | "" — see
+   *  lib/faculty-apps.ts. */
+  position?: string | null;
   gender?: string | null;
   department?: string | null;
   card_name?: string | null;
@@ -94,6 +97,9 @@ export interface FacultyMember {
   phone: string;
   /** "Admin" | "Teacher" | "Staff", or "" on rows nobody has set. */
   role: string;
+  /** "Senior Teacher" | "Teacher" | "AmeriCorps", or "" when not set.
+   *  Decides who gets break-week time off and a flex-time bank. */
+  position: string;
   /** "male" | "female" | "" — decides Mr. / Ms. on parent notices. */
   gender: string;
   department: string;
@@ -150,6 +156,7 @@ export function toFacultyMember(
     email,
     phone: String(row.phone ?? "").replace(/\D/g, ""),
     role: (row.role ?? "").trim(),
+    position: (row.position ?? "").trim(),
     gender: (row.gender ?? "").trim().toLowerCase(),
     department: (row.department ?? "").trim(),
     cardName: (row.card_name ?? "").trim(),
@@ -230,6 +237,7 @@ export interface TeacherProfilePatch {
   email?: string;
   phone?: string;
   role?: string;
+  position?: string;
   gender?: string;
   department?: string;
   card_name?: string;

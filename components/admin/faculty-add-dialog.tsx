@@ -22,7 +22,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { STAFF_ROLES, type StaffRole } from "@/lib/faculty-apps";
+import {
+  STAFF_POSITIONS,
+  STAFF_ROLES,
+  type StaffRole,
+} from "@/lib/faculty-apps";
 import type { AdminFacultyCreateResponse } from "@/app/api/admin/faculty/route";
 
 /**
@@ -48,6 +52,8 @@ export function FacultyAddDialog({
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<StaffRole>("Teacher");
+  /** "" = not set. */
+  const [position, setPosition] = useState("");
   const [createInToddle, setCreateInToddle] = useState(true);
   const [saving, setSaving] = useState(false);
   const [existing, setExisting] = useState<{
@@ -74,6 +80,7 @@ export function FacultyAddDialog({
           lastName: lastName.trim(),
           email: email.trim().toLowerCase(),
           role,
+          position,
           createInToddle,
         }),
       });
@@ -181,6 +188,29 @@ export function FacultyAddDialog({
             <p className="text-xs text-muted-foreground">
               Admins can open this admin site and get the admin tools in the
               other staff apps.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="new-staff-position">Position</Label>
+            <Select
+              value={position || "none"}
+              onValueChange={(v) => setPosition(v === "none" ? "" : v)}
+            >
+              <SelectTrigger id="new-staff-position" className="w-full bg-white">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Not set</SelectItem>
+                {STAFF_POSITIONS.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              Senior Teachers get break-week time off. AmeriCorps members get
+              a flex-time bank.
             </p>
           </div>
           <div className="flex items-start gap-2.5">

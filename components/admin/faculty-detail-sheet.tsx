@@ -41,7 +41,13 @@ import {
 } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import type { CrewOption, FacultyMember } from "@/lib/faculty";
-import { STAFF_APPS, STAFF_ROLES } from "@/lib/faculty-apps";
+import {
+  positionHasFlexTime,
+  positionHasTimeOff,
+  STAFF_APPS,
+  STAFF_POSITIONS,
+  STAFF_ROLES,
+} from "@/lib/faculty-apps";
 import type { OutsideResult } from "@/lib/faculty-sync";
 import type { AdminFacultyUpdateResponse } from "@/app/api/admin/faculty/[id]/route";
 import type { AdminFacultyPhotoResponse } from "@/app/api/admin/faculty/[id]/photo/route";
@@ -130,6 +136,7 @@ interface Draft {
   email: string;
   phone: string;
   role: string;
+  position: string;
   gender: string;
   department: string;
   cardName: string;
@@ -156,6 +163,7 @@ function draftFrom(member: FacultyMember, crews: CrewOption[]): Draft {
     email: member.email,
     phone: member.phone,
     role: member.role,
+    position: member.position,
     gender: member.gender,
     department: member.department,
     cardName: member.cardName,
@@ -232,6 +240,7 @@ function FacultyForm({
     }
     if (draft.phone !== member.phone) out.phone = draft.phone;
     if (draft.role !== member.role) out.role = draft.role;
+    if (draft.position !== member.position) out.position = draft.position;
     if (draft.gender !== member.gender) out.gender = draft.gender;
     if (draft.crewsId !== currentCrewId(member, crews)) {
       out.crewsId = draft.crewsId;
@@ -666,31 +675,62 @@ function FacultyForm({
         {/* ── Role and access ──────────────────────────────────── */}
         <Section
           title="Role and access"
-          description="Admins get the admin tools inside each app. The switches decide which apps a person can open at all."
+          description="Admins get the admin tools inside each app. The switches decide which apps a person can open at all. Position is their job, and decides who gets time off."
         >
-          <Field label="Role" htmlFor="faculty-role">
-            <Select
-              value={draft.role || NONE}
-              onValueChange={(v) => set("role", v === NONE ? "" : v)}
-              disabled={locked}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Role" htmlFor="faculty-role">
+              <Select
+                value={draft.role || NONE}
+                onValueChange={(v) => set("role", v === NONE ? "" : v)}
+                disabled={locked}
+              >
+                <SelectTrigger id="faculty-role" className="w-full bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {member.role === "" ? (
+                    <SelectItem value={NONE} disabled>
+                      Not set
+                    </SelectItem>
+                  ) : null}
+                  {STAFF_ROLES.map((r) => (
+                    <SelectItem key={r} value={r}>
+                      {r}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field
+              label="Position"
+              htmlFor="faculty-position"
+              hint={
+                positionHasTimeOff(draft.position)
+                  ? "Gets break-week days off, tracked on Staff Time Off."
+                  : positionHasFlexTime(draft.position)
+                    ? "Gets a flex-time bank, tracked on Staff Time Off."
+                    : undefined
+              }
             >
-              <SelectTrigger id="faculty-role" className="w-full bg-white sm:w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {member.role === "" ? (
-                  <SelectItem value={NONE} disabled>
-                    Not set
-                  </SelectItem>
-                ) : null}
-                {STAFF_ROLES.map((r) => (
-                  <SelectItem key={r} value={r}>
-                    {r}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
+              <Select
+                value={draft.position || NONE}
+                onValueChange={(v) => set("position", v === NONE ? "" : v)}
+                disabled={locked}
+              >
+                <SelectTrigger id="faculty-position" className="w-full bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE}>Not set</SelectItem>
+                  {STAFF_POSITIONS.map((p) => (
+                    <SelectItem key={p} value={p}>
+                      {p}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
           <ul className="mt-4 divide-y rounded-md border">
             {STAFF_APPS.map((app) => {
               const id = `faculty-app-${app.key}`;

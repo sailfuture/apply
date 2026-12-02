@@ -1,6 +1,12 @@
 import { getDocumentDownloadUrl as pandaDocDownloadUrl } from "@/lib/pandadoc";
 import { xanoFetch } from "@/lib/xano-fetch";
 import type { LeadEventLink, LeadEventLinkInput } from "@/lib/lead-events";
+import type {
+  StaffFlexInput,
+  StaffFlexRow,
+  StaffTimeOffInput,
+  StaffTimeOffRow,
+} from "@/lib/time-off";
 import {
   isOnStudentAccountDomain,
   isStudentAccountAddress,
@@ -7416,6 +7422,94 @@ export const xano = {
 
     async delete(id: number): Promise<void> {
       const res = await xanoFetch(`${getBaseUrl()}/registration_inquiry/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+    },
+  },
+
+  /**
+   * `staff_time_off` — the break days a Senior Teacher has taken, one
+   * row per person per day. `teachers_id` is the staff master list's
+   * uuid (school-operations workspace); see lib/time-off.ts.
+   */
+  staffTimeOff: {
+    async getByYear(yearId: number): Promise<StaffTimeOffRow[]> {
+      const res = await xanoFetch(
+        `${getBaseUrl()}/staff_time_off?registration_school_years_id=${yearId}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      const rows: StaffTimeOffRow[] = await res.json();
+      // Filtered again here: a list endpoint that loses its filter
+      // returns the whole table rather than failing.
+      return Array.isArray(rows)
+        ? rows.filter((r) => Number(r.registration_school_years_id) === yearId)
+        : [];
+    },
+
+    async create(data: StaffTimeOffInput): Promise<StaffTimeOffRow> {
+      const res = await xanoFetch(`${getBaseUrl()}/staff_time_off`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      return res.json();
+    },
+
+    async remove(id: number): Promise<void> {
+      const res = await xanoFetch(`${getBaseUrl()}/staff_time_off/${id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+    },
+  },
+
+  /**
+   * `staff_flex_time` — an AmeriCorps member's flex-time bank: hours
+   * earned and hours used, one row per entry; see lib/time-off.ts.
+   */
+  staffFlexTime: {
+    async getByYear(yearId: number): Promise<StaffFlexRow[]> {
+      const res = await xanoFetch(
+        `${getBaseUrl()}/staff_flex_time?registration_school_years_id=${yearId}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      const rows: StaffFlexRow[] = await res.json();
+      return Array.isArray(rows)
+        ? rows.filter((r) => Number(r.registration_school_years_id) === yearId)
+        : [];
+    },
+
+    async create(data: StaffFlexInput): Promise<StaffFlexRow> {
+      const res = await xanoFetch(`${getBaseUrl()}/staff_flex_time`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      return res.json();
+    },
+
+    /** Every field is sent on an edit, so nothing depends on Xano
+     *  keeping or dropping an empty input. */
+    async update(
+      id: number,
+      patch: Pick<StaffFlexRow, "date" | "kind" | "hours" | "note">
+    ): Promise<StaffFlexRow> {
+      const res = await xanoFetch(`${getBaseUrl()}/staff_flex_time/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      return res.json();
+    },
+
+    async remove(id: number): Promise<void> {
+      const res = await xanoFetch(`${getBaseUrl()}/staff_flex_time/${id}`, {
+        method: "DELETE",
+      });
       if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
     },
   },

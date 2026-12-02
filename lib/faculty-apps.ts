@@ -28,6 +28,34 @@ export function isStaffRole(value: unknown): value is StaffRole {
   return (STAFF_ROLES as readonly string[]).includes(value as string);
 }
 
+/**
+ * POSITION is the job a person holds — `teachers.position`. It is a
+ * separate thing from ROLE: role decides which tools someone can open,
+ * position decides which staff programs apply to them, so an Admin can
+ * also be a Senior Teacher. "" = not set.
+ *
+ *   Senior Teacher — gets the yearly allotment of break-week days off
+ *                    (Operations → Staff Time Off).
+ *   AmeriCorps     — gets a flex-time hours bank on the same page.
+ *   Teacher        — neither.
+ */
+export const STAFF_POSITIONS = ["Senior Teacher", "Teacher", "AmeriCorps"] as const;
+export type StaffPosition = (typeof STAFF_POSITIONS)[number];
+
+export function isStaffPosition(value: unknown): value is StaffPosition {
+  return (STAFF_POSITIONS as readonly string[]).includes(value as string);
+}
+
+/** Positions that take break-week days off against an allotment. */
+export function positionHasTimeOff(position: string | null | undefined): boolean {
+  return (position ?? "").trim() === "Senior Teacher";
+}
+
+/** Positions that keep a flex-time hours bank. */
+export function positionHasFlexTime(position: string | null | undefined): boolean {
+  return (position ?? "").trim() === "AmeriCorps";
+}
+
 export interface StaffApp {
   key: string;
   label: string;

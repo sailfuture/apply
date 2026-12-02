@@ -14,6 +14,7 @@ import {
 } from "@/lib/faculty";
 import {
   hasAppAccess,
+  isStaffPosition,
   isStaffRole,
   packAppAccess,
   STAFF_APPS,
@@ -29,7 +30,7 @@ import { isToddleConfigured, type ToddleStaffBody } from "@/lib/toddle";
  * One staff member on the master list.
  *
  *   PATCH — any subset of: firstName, lastName, email, phone, role,
- *     gender, department, cardName, crewsId, archived,
+ *     position, gender, department, cardName, crewsId, archived,
  *     notifyProfessionalism, notifyLunchDetention, appAccess (the full
  *     set of app switches, `{ apply: true, quiz: false, … }`).
  *
@@ -125,6 +126,14 @@ export async function PATCH(
     if (body.role !== undefined) {
       if (!isStaffRole(body.role)) return bad("Pick a role.");
       if (body.role !== before.role) patch.role = body.role;
+    }
+
+    if (body.position !== undefined) {
+      const position = body.position;
+      if (position !== "" && !isStaffPosition(position)) {
+        return bad("Pick a position, or leave it not set.");
+      }
+      if (position !== before.position) patch.position = position;
     }
 
     if (body.gender !== undefined) {
