@@ -120,8 +120,8 @@ const NAV_ITEMS: NavItem[] = [
       { title: "Faculty & Staff", href: "/admin/faculty" },
       { title: "Laptops", href: "/admin/laptops" },
       { title: "School Years", href: "/admin/school-years" },
-      // Senior Teachers' break-week days off and the AmeriCorps
-      // flex-time bank.
+      // Senior Educators' break-week days off and the AmeriCorps
+      // Members' flex-time bank.
       { title: "Staff Time Off", href: "/admin/time-off" },
       { title: "Store", href: "/admin/store" },
     ],

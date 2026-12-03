@@ -7427,7 +7427,7 @@ export const xano = {
   },
 
   /**
-   * `staff_time_off` — the break days a Senior Teacher has taken, one
+   * `staff_time_off` — the break days a Senior Educator has taken, one
    * row per person per day. `teachers_id` is the staff master list's
    * uuid (school-operations workspace); see lib/time-off.ts.
    */
@@ -7465,7 +7465,7 @@ export const xano = {
   },
 
   /**
-   * `staff_flex_time` — an AmeriCorps member's flex-time bank: hours
+   * `staff_flex_time` — an AmeriCorps Member's flex-time bank: hours
    * earned and hours used, one row per entry; see lib/time-off.ts.
    */
   staffFlexTime: {

@@ -17,7 +17,7 @@ import type {
 } from "@/app/api/admin/time-off/route";
 
 /**
- * Senior Teachers' break-week time off: pick a person, then check the
+ * Senior Educators' break-week time off: pick a person, then check the
  * days they are taking. Only break days are on the calendar, laid out
  * one Monday–Friday row per break week.
  *
@@ -40,10 +40,10 @@ export function TimeOffBreaksPanel({
   /** Put the saved days into the page's data; resolves once rendered. */
   onSaved: (daysOff: AdminTimeOffUpdateResponse["daysOff"]) => Promise<unknown>;
 }) {
-  const { seniorTeachers, daysOff, blocks, allotment } = data;
+  const { seniorEducators, daysOff, blocks, allotment } = data;
   const [pickedId, setPickedId] = useState<string | null>(null);
   const selected =
-    seniorTeachers.find((p) => p.id === pickedId) ?? seniorTeachers[0] ?? null;
+    seniorEducators.find((p) => p.id === pickedId) ?? seniorEducators[0] ?? null;
 
   const [pending, setPending] = useState<Set<string>>(new Set());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -60,7 +60,7 @@ export function TimeOffBreaksPanel({
 
   /** date → names of everyone off that day. */
   const offOn = useMemo(() => {
-    const nameById = new Map(seniorTeachers.map((p) => [p.id, p.name]));
+    const nameById = new Map(seniorEducators.map((p) => [p.id, p.name]));
     const map = new Map<string, Array<{ id: string; name: string }>>();
     for (const row of daysOff) {
       const list = map.get(row.date) ?? [];
@@ -73,7 +73,7 @@ export function TimeOffBreaksPanel({
       map.set(row.date, list);
     }
     return map;
-  }, [daysOff, seniorTeachers]);
+  }, [daysOff, seniorEducators]);
 
   const countFor = (id: string) => takenBy.get(id)?.size ?? 0;
 
@@ -113,8 +113,8 @@ export function TimeOffBreaksPanel({
   return (
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
       <TimeOffPeopleList
-        label="Senior teachers"
-        people={seniorTeachers}
+        label="Senior Educators"
+        people={seniorEducators}
         selectedId={selected.id}
         onSelect={setPickedId}
         summary={(p) => `${countFor(p.id)} of ${allotment} days`}

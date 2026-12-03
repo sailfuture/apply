@@ -14,7 +14,6 @@ import {
 } from "@/lib/faculty";
 import {
   hasAppAccess,
-  isStaffPosition,
   isStaffRole,
   packAppAccess,
   STAFF_APPS,
@@ -30,7 +29,7 @@ import { isToddleConfigured, type ToddleStaffBody } from "@/lib/toddle";
  * One staff member on the master list.
  *
  *   PATCH — any subset of: firstName, lastName, email, phone, role,
- *     position, gender, department, cardName, crewsId, archived,
+ *     gender, department, cardName, crewsId, archived,
  *     notifyProfessionalism, notifyLunchDetention, appAccess (the full
  *     set of app switches, `{ apply: true, quiz: false, … }`).
  *
@@ -46,7 +45,12 @@ import { isToddleConfigured, type ToddleStaffBody } from "@/lib/toddle";
  *      someone clears the crew from whoever held it. The new leader is
  *      written first, so a failure part way can leave two leaders but
  *      never drops the one just chosen.
- *   4. Archive / restore is mirrored to Toddle, best-effort.
+ *   4. Archive / restore is mirrored to Toddle, best-effort. An account
+ *      Toddle already has in that state counts as done.
+ *
+ * Archiving also turns off the person's email notifications and takes
+ * them off their crew, in the same write. Neither comes back on a
+ * restore, and neither can be set on someone who is archived.
  *
  * Two edits are refused because they would lock the signed-in admin
  * out of this very page: removing their own Apply access (archive,
@@ -128,14 +132,6 @@ export async function PATCH(
       if (body.role !== before.role) patch.role = body.role;
     }
 
-    if (body.position !== undefined) {
-      const position = body.position;
-      if (position !== "" && !isStaffPosition(position)) {
-        return bad("Pick a position, or leave it not set.");
-      }
-      if (position !== before.position) patch.position = position;
-    }
-
     if (body.gender !== undefined) {
       const gender = body.gender;
       if (gender !== "" && gender !== "male" && gender !== "female") {
@@ -166,6 +162,22 @@ export async function PATCH(
         newCrewName = crew.name;
       }
       if (crewsId !== before.crewsId) patch.crews_id = crewsId;
+    }
+
+    // ── Archiving ends their standing duties ─────────────────────────
+    // The email switches and crew leadership go off with the archive,
+    // whatever else the request asked for, and stay off after a restore.
+    // The reminder crons skip archived rows already, but a switch left
+    // on would start emailing again the day the person was restored,
+    // and a crew can't be led by someone who has left.
+    if (patch.isArchived === true) {
+      if (before.notifyProfessionalism) patch.notify_professionalism = false;
+      else delete patch.notify_professionalism;
+      if (before.notifyLunchDetention) patch.notify_lunch_detention = false;
+      else delete patch.notify_lunch_detention;
+      if (before.crewsId !== 0) patch.crews_id = 0;
+      else delete patch.crews_id;
+      newCrewName = null;
     }
 
     // ── Role + app access ────────────────────────────────────────────
@@ -216,6 +228,17 @@ export async function PATCH(
           "Changing your own email would sign you out of Apply. Ask another admin to change it."
         );
       }
+    }
+    // Someone who stays archived can't be handed a duty archiving took
+    // away; a restore in the same request may set them.
+    if (before.archived && archivedAfter) {
+      if (
+        patch.notify_professionalism === true ||
+        patch.notify_lunch_detention === true
+      ) {
+        return bad("Restore them before turning on email notifications.");
+      }
+      if (patch.crews_id) return bad("Restore them before giving them a crew.");
     }
     if (!archivedAfter && (patch.email !== undefined || patch.isArchived === false)) {
       const clash = rows.find(

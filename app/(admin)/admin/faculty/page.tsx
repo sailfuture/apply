@@ -26,6 +26,11 @@ import {
   staffInitials,
 } from "@/components/admin/faculty-detail-sheet";
 import { adminFetcher } from "@/lib/admin-fetcher";
+import {
+  isStaffRole,
+  STAFF_ROLE_PLURAL,
+  STAFF_ROLES,
+} from "@/lib/faculty-apps";
 import { APOSTROPHE_VARIANTS } from "@/lib/search-text";
 import type { AdminFacultyResponse } from "@/app/api/admin/faculty/route";
 import type { FacultyMember } from "@/lib/faculty";
@@ -37,8 +42,12 @@ import type { FacultyMember } from "@/lib/faculty";
  * contact details and the headshot are set here; the headshot and any
  * name or email change are pushed on to Toddle and Google.
  *
- * The table stays lean — a row is a name and four plain values — and
- * everything editable lives in the detail sheet.
+ * Active staff are one table per role, in the order of `STAFF_ROLES`,
+ * so the role is the table a person is in rather than a column; rows
+ * with no role (or one this app doesn't know) get a last table of
+ * their own, and archived staff sit together at the bottom. A row
+ * stays lean — a name and three plain values — and everything editable
+ * lives in the detail sheet.
  */
 export default function AdminFacultyPage() {
   const { data, error, isLoading, mutate } = useSWR<AdminFacultyResponse>(
@@ -59,7 +68,6 @@ export default function AdminFacultyPage() {
         s.name,
         s.email,
         s.role,
-        s.position,
         s.crewName ?? "",
         s.department,
         s.cardName,
@@ -73,6 +81,25 @@ export default function AdminFacultyPage() {
 
   const active = filtered.filter((s) => !s.archived);
   const archived = filtered.filter((s) => s.archived);
+  const searching = query.trim().length > 0;
+
+  // Every role gets its table even when it is empty, so a role nobody
+  // holds yet is visibly there to be filled. A search only shows the
+  // tables it found someone in.
+  const groups = [
+    ...STAFF_ROLES.map((role) => ({
+      key: role as string,
+      title: STAFF_ROLE_PLURAL[role],
+      staff: active.filter((s) => s.role === role),
+      emptyText: `No ${STAFF_ROLE_PLURAL[role]} yet. Open a person and set their role to add them here.`,
+    })),
+    {
+      key: "none",
+      title: "No Role",
+      staff: active.filter((s) => !isStaffRole(s.role)),
+      emptyText: "",
+    },
+  ].filter((g) => g.staff.length > 0 || (!searching && g.emptyText));
 
   // The sheet reads the live SWR row, so every save re-renders it with
   // what Xano actually stored rather than a snapshot.
@@ -154,17 +181,23 @@ export default function AdminFacultyPage() {
         </Card>
       ) : (
         <>
-          <StaffCard
-            title="Active"
-            staff={active}
-            emptyText={
-              query.trim()
-                ? "No active staff match that search."
-                : "Nobody is active."
-            }
-            columns="active"
-            onRowClick={(s) => setDetailId(s.id)}
-          />
+          {filtered.length === 0 ? (
+            <Card className="bg-white">
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                No staff match that search.
+              </CardContent>
+            </Card>
+          ) : null}
+          {groups.map((g) => (
+            <StaffCard
+              key={g.key}
+              title={g.title}
+              staff={g.staff}
+              emptyText={g.emptyText}
+              columns="active"
+              onRowClick={(s) => setDetailId(s.id)}
+            />
+          ))}
           {archived.length > 0 ? (
             <StaffCard
               title="Archived"
@@ -230,8 +263,8 @@ export default function AdminFacultyPage() {
   );
 }
 
-/** One group of staff (active / archived) as a table card. A row is a
- *  name plus plain values; clicking it opens the sheet. */
+/** One group of staff (a role, or the archived) as a table card. A row
+ *  is a name plus plain values; clicking it opens the sheet. */
 function StaffCard({
   title,
   staff,
@@ -257,26 +290,25 @@ function StaffCard({
       </CardHeader>
       <CardContent className="px-0 pb-0">
         {staff.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-muted-foreground">
+          <p className="px-4 py-4 text-sm text-muted-foreground">
             {emptyText}
           </p>
         ) : (
-          /* table-fixed + shared widths keep Name / Email / Role in the
-             same place in both cards, so the two tables read as one. */
+          /* table-fixed + shared widths keep Name and Email in the same
+             place in every card, so the tables read as one list. A role
+             table has no Role column: the card is the role. */
           <Table className="table-fixed text-sm">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[25%] pl-4">Name</TableHead>
-                <TableHead className="w-[27%]">Email</TableHead>
-                <TableHead className="w-[10%]">Role</TableHead>
-                <TableHead className="w-[14%]">Position</TableHead>
+                <TableHead className="w-[30%] pl-4">Name</TableHead>
+                <TableHead className="w-[34%]">Email</TableHead>
                 {columns === "active" ? (
                   <>
-                    <TableHead className="w-[12%]">Crew</TableHead>
-                    <TableHead className="w-[12%] pr-4">Toddle</TableHead>
+                    <TableHead className="w-[18%]">Crew</TableHead>
+                    <TableHead className="w-[18%] pr-4">Toddle</TableHead>
                   </>
                 ) : (
-                  <TableHead className="w-[24%] pr-4" />
+                  <TableHead className="w-[36%] pr-4">Role</TableHead>
                 )}
               </TableRow>
             </TableHeader>
@@ -296,8 +328,6 @@ function StaffCard({
                   <TableCell className="truncate text-muted-foreground">
                     {s.email || "—"}
                   </TableCell>
-                  <TableCell>{s.role || "—"}</TableCell>
-                  <TableCell className="truncate">{s.position || "—"}</TableCell>
                   {columns === "active" ? (
                     <>
                       <TableCell>{s.crewName ?? "—"}</TableCell>
@@ -306,7 +336,7 @@ function StaffCard({
                       </TableCell>
                     </>
                   ) : (
-                    <TableCell className="pr-4" />
+                    <TableCell className="pr-4">{s.role || "—"}</TableCell>
                   )}
                 </TableRow>
               ))}

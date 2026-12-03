@@ -1,5 +1,5 @@
 import { listTeachers, type XanoTeacher } from "@/lib/faculty";
-import { positionHasFlexTime, positionHasTimeOff } from "@/lib/faculty-apps";
+import { roleHasFlexTime, roleHasTimeOff } from "@/lib/faculty-apps";
 import {
   buildBreakBlocks,
   type BreakBlock,
@@ -24,7 +24,9 @@ export interface TimeOffPerson {
   id: string;
   name: string;
   photoUrl: string | null;
-  position: string;
+  /** The stored role; the program rules read it through
+   *  `roleHasTimeOff` / `roleHasFlexTime`. */
+  role: string;
   archived: boolean;
 }
 
@@ -39,7 +41,7 @@ function toPerson(row: XanoTeacher): TimeOffPerson {
       (row.email ?? "").trim() ||
       "Unnamed",
     photoUrl: image,
-    position: (row.position ?? "").trim(),
+    role: (row.role ?? "").trim(),
     archived: row.isArchived === true,
   };
 }
@@ -48,20 +50,20 @@ const byName = (a: TimeOffPerson, b: TimeOffPerson) =>
   a.name.localeCompare(b.name);
 
 /**
- * Who belongs on a list: every active person in the position, plus
+ * Who belongs on a list: every active person with the role, plus
  * anyone who already has rows this year — so a day taken by someone
- * who has since been archived or changed position stays visible
+ * who has since been archived or changed role stays visible
  * instead of silently dropping out of the totals.
  */
 export function peopleFor(
   teachers: XanoTeacher[],
-  inPosition: (position: string) => boolean,
+  inProgram: (role: string) => boolean,
   idsWithRows: Set<string>
 ): TimeOffPerson[] {
   return teachers
     .map(toPerson)
     .filter(
-      (p) => (!p.archived && inPosition(p.position)) || idsWithRows.has(p.id)
+      (p) => (!p.archived && inProgram(p.role)) || idsWithRows.has(p.id)
     )
     .sort(byName);
 }
@@ -109,7 +111,7 @@ export async function loadTimeOffYear(
 }
 
 export interface TimeOffSnapshot {
-  seniorTeachers: TimeOffPerson[];
+  seniorEducators: TimeOffPerson[];
   daysOff: StaffTimeOffRow[];
   flexStaff: TimeOffPerson[];
   flexEntries: StaffFlexRow[];
@@ -128,15 +130,15 @@ export async function loadTimeOffSnapshot(
   // Newest first: the bank reads like a statement.
   flexEntries.sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id);
   return {
-    seniorTeachers: peopleFor(
+    seniorEducators: peopleFor(
       teachers,
-      positionHasTimeOff,
+      roleHasTimeOff,
       new Set(daysOff.map((r) => r.teachers_id))
     ),
     daysOff,
     flexStaff: peopleFor(
       teachers,
-      positionHasFlexTime,
+      roleHasFlexTime,
       new Set(flexEntries.map((r) => r.teachers_id))
     ),
     flexEntries,

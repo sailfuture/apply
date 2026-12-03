@@ -3,9 +3,28 @@
  * school-operations Xano workspace). Pure — imported by the Faculty &
  * Staff page and by the server-side admin gate.
  *
- * ROLE is one value per person. Every staff app treats "Admin" as the
- * admin tier and anything else as a regular user, so "Teacher" and
- * "Staff" differ only as labels.
+ * ROLE is one value per person, and it is both their access tier and
+ * their job:
+ *
+ *   Admin             — the admin tier in every staff app.
+ *   Senior Educator   — gets the yearly allotment of break-week days
+ *                       off (Operations → Staff Time Off).
+ *   Educator          — a teacher.
+ *   AmeriCorps Member — gets a flex-time hours bank on the same page.
+ *   Staff             — everyone else.
+ *
+ * Every staff app treats "Admin" as the admin tier and anything else as
+ * a regular user, so the other four differ only in what Apply does with
+ * them: time off, and which table of the staff list they are in.
+ *
+ * One value means nobody is two of these. In particular an Admin gets
+ * no break days. That was chosen over a second "position" dropdown on
+ * 2026-12-02; the `teachers.position` column still exists in Xano but
+ * is no longer read or written.
+ *
+ * "Teacher" is what the list held before these roles existed, and what
+ * rows made outside Apply still get. It reads as "Educator" (see
+ * `normalizeStaffRole`); stored rows are not rewritten.
  *
  * APP ACCESS is `teachers.app_access`, a JSON object of switches keyed
  * by app: `{ "apply": true, "quiz": false }`. A key that is MISSING
@@ -21,39 +40,44 @@
  * than pretending a switch works.
  */
 
-export const STAFF_ROLES = ["Admin", "Teacher", "Staff"] as const;
+export const STAFF_ROLES = [
+  "Admin",
+  "Senior Educator",
+  "Educator",
+  "AmeriCorps Member",
+  "Staff",
+] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
 export function isStaffRole(value: unknown): value is StaffRole {
   return (STAFF_ROLES as readonly string[]).includes(value as string);
 }
 
-/**
- * POSITION is the job a person holds — `teachers.position`. It is a
- * separate thing from ROLE: role decides which tools someone can open,
- * position decides which staff programs apply to them, so an Admin can
- * also be a Senior Teacher. "" = not set.
- *
- *   Senior Teacher — gets the yearly allotment of break-week days off
- *                    (Operations → Staff Time Off).
- *   AmeriCorps     — gets a flex-time hours bank on the same page.
- *   Teacher        — neither.
- */
-export const STAFF_POSITIONS = ["Senior Teacher", "Teacher", "AmeriCorps"] as const;
-export type StaffPosition = (typeof STAFF_POSITIONS)[number];
+/** Each role as a heading for a group of people. */
+export const STAFF_ROLE_PLURAL: Record<StaffRole, string> = {
+  Admin: "Admins",
+  "Senior Educator": "Senior Educators",
+  Educator: "Educators",
+  "AmeriCorps Member": "AmeriCorps Members",
+  Staff: "Staff",
+};
 
-export function isStaffPosition(value: unknown): value is StaffPosition {
-  return (STAFF_POSITIONS as readonly string[]).includes(value as string);
+/** A stored `teachers.role` as one of `STAFF_ROLES`, or "" when the row
+ *  has none. "Teacher", the pre-2026-12 spelling, is an Educator. A
+ *  value this app doesn't know is kept as it is. */
+export function normalizeStaffRole(raw: string | null | undefined): string {
+  const role = (raw ?? "").trim();
+  return role === "Teacher" ? "Educator" : role;
 }
 
-/** Positions that take break-week days off against an allotment. */
-export function positionHasTimeOff(position: string | null | undefined): boolean {
-  return (position ?? "").trim() === "Senior Teacher";
+/** Roles that take break-week days off against an allotment. */
+export function roleHasTimeOff(role: string | null | undefined): boolean {
+  return normalizeStaffRole(role) === "Senior Educator";
 }
 
-/** Positions that keep a flex-time hours bank. */
-export function positionHasFlexTime(position: string | null | undefined): boolean {
-  return (position ?? "").trim() === "AmeriCorps";
+/** Roles that keep a flex-time hours bank. */
+export function roleHasFlexTime(role: string | null | undefined): boolean {
+  return normalizeStaffRole(role) === "AmeriCorps Member";
 }
 
 export interface StaffApp {
@@ -157,7 +181,7 @@ export function effectiveAppAccess(member: {
  * What to store for a set of switches: only the ones that differ from
  * the default for the person's role, or null when none do. Keeping
  * defaults out of the column is what lets a later role change carry
- * its own defaults (a Teacher promoted to Admin gets Apply without
+ * its own defaults (an Educator promoted to Admin gets Apply without
  * anyone remembering to flip the switch).
  */
 export function packAppAccess(

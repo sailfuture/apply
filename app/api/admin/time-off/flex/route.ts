@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleAdminError, requireAdmin } from "@/lib/admin-auth";
-import { positionHasFlexTime } from "@/lib/faculty-apps";
+import { roleHasFlexTime } from "@/lib/faculty-apps";
 import { parseFlexFields, type StaffFlexRow } from "@/lib/time-off";
 import { findActiveTeacher } from "@/lib/time-off-data";
 import { xano } from "@/lib/xano";
 
 /**
- * Flex-time bank entries (AmeriCorps).
+ * Flex-time bank entries (AmeriCorps Members).
  *
  *   POST { yearId, teacherId, date, kind, hours, note } — add an entry:
  *        hours "earned" by working beyond the schedule, or "used" as
@@ -47,11 +47,11 @@ export async function POST(req: NextRequest) {
         { status: 404 }
       );
     }
-    if (!positionHasFlexTime(teacher.position)) {
+    if (!roleHasFlexTime(teacher.role)) {
       return NextResponse.json(
         {
           error:
-            "Only AmeriCorps members keep a flex-time bank. Set their position on Faculty & Staff first.",
+            "Only AmeriCorps Members keep a flex-time bank. Set their role on Faculty & Staff first.",
         },
         { status: 400 }
       );

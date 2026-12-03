@@ -22,7 +22,7 @@
  * in UTC, so a day never shifts with the reader's timezone.
  */
 
-/** Days a Senior Teacher may take off in one school year (7 weeks). */
+/** Days a Senior Educator may take off in one school year (7 weeks). */
 export const TIME_OFF_ALLOTMENT_DAYS = 35;
 
 // ── Rows as Xano stores them ─────────────────────────────────────────
@@ -275,7 +275,7 @@ function toBlocks(
 }
 
 /**
- * The days a Senior Teacher can take off in one school year, grouped
+ * The days a Senior Educator can take off in one school year, grouped
  * into breaks and laid out as Monday–Friday weeks.
  *
  * Break days come from the school calendar's day rows: a weekday typed

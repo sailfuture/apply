@@ -1,6 +1,6 @@
 import { xanoFetch } from "@/lib/xano-fetch";
 import { getXanoHost } from "@/lib/xano";
-import { normalizeAppAccess } from "@/lib/faculty-apps";
+import { normalizeAppAccess, normalizeStaffRole } from "@/lib/faculty-apps";
 
 /**
  * The staff master list — the `teachers` table in the school-operations
@@ -54,10 +54,10 @@ export interface XanoTeacher {
   lastName?: string | null;
   email?: string | null;
   phone?: string | null;
+  /** One of `STAFF_ROLES`, or the older "Teacher" (read as
+   *  "Educator"). The table also has a `position` column, unused
+   *  since roles took over what it decided. */
   role?: string | null;
-  /** "Senior Teacher" | "Teacher" | "AmeriCorps" | "" — see
-   *  lib/faculty-apps.ts. */
-  position?: string | null;
   gender?: string | null;
   department?: string | null;
   card_name?: string | null;
@@ -95,11 +95,10 @@ export interface FacultyMember {
   email: string;
   /** Bare digits, "" when unset. */
   phone: string;
-  /** "Admin" | "Teacher" | "Staff", or "" on rows nobody has set. */
+  /** One of `STAFF_ROLES` (lib/faculty-apps.ts), or "" on rows nobody
+   *  has set. Decides admin tools, who gets break-week time off and a
+   *  flex-time bank, and which table of the list the person is in. */
   role: string;
-  /** "Senior Teacher" | "Teacher" | "AmeriCorps", or "" when not set.
-   *  Decides who gets break-week time off and a flex-time bank. */
-  position: string;
   /** "male" | "female" | "" — decides Mr. / Ms. on parent notices. */
   gender: string;
   department: string;
@@ -155,8 +154,7 @@ export function toFacultyMember(
     name: `${firstName} ${lastName}`.trim() || email || "Unnamed",
     email,
     phone: String(row.phone ?? "").replace(/\D/g, ""),
-    role: (row.role ?? "").trim(),
-    position: (row.position ?? "").trim(),
+    role: normalizeStaffRole(row.role),
     gender: (row.gender ?? "").trim().toLowerCase(),
     department: (row.department ?? "").trim(),
     cardName: (row.card_name ?? "").trim(),
@@ -237,7 +235,6 @@ export interface TeacherProfilePatch {
   email?: string;
   phone?: string;
   role?: string;
-  position?: string;
   gender?: string;
   department?: string;
   card_name?: string;

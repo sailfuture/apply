@@ -13,13 +13,13 @@ import { adminFetcher } from "@/lib/admin-fetcher";
 import type { AdminTimeOffResponse } from "@/app/api/admin/time-off/route";
 
 /**
- * Staff Time Off — two programs, each for one position (set on
+ * Staff Time Off — two programs, each for one role (set on
  * Faculty & Staff):
  *
- *   Senior Teachers  a yearly allotment of days off, taken only on
- *                    break days. Checked off on a calendar of the
- *                    year's break weeks.
- *   AmeriCorps       a flex-time bank of hours earned and used.
+ *   Senior Educators    a yearly allotment of days off, taken only on
+ *                       break days. Checked off on a calendar of the
+ *                       year's break weeks.
+ *   AmeriCorps Members  a flex-time bank of hours earned and used.
  *
  * Everything is for the school year picked in the top bar.
  */
@@ -37,8 +37,8 @@ export default function AdminTimeOffPage() {
       <div>
         <h1 className="text-xl font-semibold tracking-tight">Staff Time Off</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Senior Teachers get {data?.allotment ?? 35} days off each school
-          year, taken during break weeks. AmeriCorps members keep a flex-time
+          Senior Educators get {data?.allotment ?? 35} days off each school
+          year, taken during break weeks. AmeriCorps Members keep a flex-time
           bank.
           {data?.yearName ? ` Showing ${data.yearName}.` : ""}
         </p>
@@ -74,7 +74,7 @@ export default function AdminTimeOffPage() {
         <Tabs value={tab} onValueChange={setTab} className="gap-5">
           <TabsList>
             <TabsTrigger value="senior" className="px-3">
-              Senior Teachers
+              Senior Educators
             </TabsTrigger>
             <TabsTrigger value="flex" className="px-3">
               AmeriCorps Flex Time
@@ -82,9 +82,9 @@ export default function AdminTimeOffPage() {
           </TabsList>
 
           <TabsContent value="senior">
-            {data.seniorTeachers.length === 0 ? (
-              <NobodyYet position="Senior Teacher" yearId={yearId}>
-                Nobody is a Senior Teacher yet.
+            {data.seniorEducators.length === 0 ? (
+              <NobodyYet role="Senior Educator" yearId={yearId}>
+                Nobody is a Senior Educator yet.
               </NobodyYet>
             ) : (
               <TimeOffBreaksPanel
@@ -102,8 +102,8 @@ export default function AdminTimeOffPage() {
 
           <TabsContent value="flex">
             {data.flexStaff.length === 0 ? (
-              <NobodyYet position="AmeriCorps" yearId={yearId}>
-                Nobody is an AmeriCorps member yet.
+              <NobodyYet role="AmeriCorps Member" yearId={yearId}>
+                Nobody is an AmeriCorps Member yet.
               </NobodyYet>
             ) : (
               <TimeOffFlexPanel
@@ -128,11 +128,11 @@ function Notice({ children }: { children: React.ReactNode }) {
 }
 
 function NobodyYet({
-  position,
+  role,
   yearId,
   children,
 }: {
-  position: string;
+  role: string;
   yearId: number;
   children: React.ReactNode;
 }) {
@@ -140,8 +140,8 @@ function NobodyYet({
     <div className="flex flex-col items-center gap-2 rounded-lg border bg-white px-6 py-12 text-center">
       <p className="text-sm font-medium">{children}</p>
       <p className="max-w-md text-sm text-muted-foreground">
-        Open a person on Faculty &amp; Staff and set their position to{" "}
-        {position}. They appear here straight away.
+        Open a person on Faculty &amp; Staff and set their role to {role}.
+        They appear here straight away.
       </p>
       <Button asChild variant="outline" className="mt-2 bg-white">
         <Link href={`/admin/faculty?yearId=${yearId}`}>Open Faculty &amp; Staff</Link>

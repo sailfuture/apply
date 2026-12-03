@@ -122,7 +122,19 @@ export async function pushProfileToToddle(
   await updateStaff(toddleStaffId, body);
 }
 
-/** Mirror archive / restore onto the Toddle account. Best-effort. */
+/** Toddle's 400 for ANY write to an archived account, the archive call
+ *  included: `user is archived, unarchive user to perform this action`. */
+const TODDLE_USER_ARCHIVED = /user is archived/i;
+
+/**
+ * Mirror archive / restore onto the Toddle account. Best-effort.
+ *
+ * Toddle answers 400, not 200, when there is nothing to change, so an
+ * account that is already in the wanted state counts as done: staff
+ * are often archived in Toddle by hand before anyone gets to this page
+ * (seen 2026-12-02), and plenty of people archived here still have a
+ * live Toddle account, which a restore would find already active.
+ */
 export async function pushArchiveToToddle(
   toddleStaffId: string,
   archived: boolean
@@ -141,8 +153,28 @@ export async function pushArchiveToToddle(
       detail: archived ? "Archived in Toddle too." : "Restored in Toddle too.",
     };
   } catch (err) {
+    if (archived && TODDLE_USER_ARCHIVED.test(message(err))) {
+      return { status: "synced", detail: "Already archived in Toddle." };
+    }
+    // Toddle's wording for "already active" isn't documented, so ask
+    // instead of guessing: GET /staff lists active accounts only.
+    if (!archived && (await isActiveInToddle(toddleStaffId))) {
+      return { status: "synced", detail: "Already active in Toddle." };
+    }
     console.error("[faculty-sync] Toddle archive push failed:", err);
     return { status: "failed", detail: message(err) };
+  }
+}
+
+/** Whether Toddle lists this staff id as active. False when the list
+ *  can't be read: the caller is deciding whether to forgive an error. */
+async function isActiveInToddle(toddleStaffId: string): Promise<boolean> {
+  try {
+    const staff = await getAllStaff();
+    return staff.some((s) => s.id === toddleStaffId);
+  } catch (err) {
+    console.error("[faculty-sync] Toddle staff list read failed:", err);
+    return false;
   }
 }
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { handleAdminError, requireAdmin } from "@/lib/admin-auth";
-import { positionHasTimeOff } from "@/lib/faculty-apps";
+import { roleHasTimeOff } from "@/lib/faculty-apps";
 import {
   isIsoDate,
   takeableDates,
@@ -20,12 +20,12 @@ import { xano } from "@/lib/xano";
 /**
  * Staff Time Off for one school year.
  *
- *   GET  ?yearId=Y — the year's break days, the Senior Teachers with
- *        the days each has taken, and the AmeriCorps members with
+ *   GET  ?yearId=Y — the year's break days, the Senior Educators with
+ *        the days each has taken, and the AmeriCorps Members with
  *        their flex-time entries. One payload for the whole page.
  *
  *   POST { yearId, teacherId, add: [dates], remove: [dates] } — check
- *        or uncheck days for one Senior Teacher. A day can only be
+ *        or uncheck days for one Senior Educator. A day can only be
  *        added when it is a takeable break day and the person stays
  *        within the allotment; removing is always allowed. Answers
  *        with the year's days off as they now stand.
@@ -33,13 +33,13 @@ import { xano } from "@/lib/xano";
 
 export interface AdminTimeOffResponse {
   yearName: string;
-  /** Days each Senior Teacher may take in the year. */
+  /** Days each Senior Educator may take in the year. */
   allotment: number;
   blocks: BreakBlock[];
   /** False when no later school year exists yet, so summer days
    *  can't be offered. */
   hasSummer: boolean;
-  seniorTeachers: TimeOffPerson[];
+  seniorEducators: TimeOffPerson[];
   daysOff: StaffTimeOffRow[];
   flexStaff: TimeOffPerson[];
   flexEntries: StaffFlexRow[];
@@ -124,9 +124,9 @@ export async function POST(req: NextRequest) {
       ]);
       if (!year) return bad("That school year doesn't exist.", 404);
       if (!teacher) return bad("That staff member isn't active.", 404);
-      if (!positionHasTimeOff(teacher.position)) {
+      if (!roleHasTimeOff(teacher.role)) {
         return bad(
-          "Only Senior Teachers take break-week time off. Set their position on Faculty & Staff first."
+          "Only Senior Educators take break-week time off. Set their role on Faculty & Staff first."
         );
       }
       const takeable = takeableDates(year.blocks);

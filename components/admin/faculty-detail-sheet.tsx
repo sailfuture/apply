@@ -42,13 +42,13 @@ import {
 import { Switch } from "@/components/ui/switch";
 import type { CrewOption, FacultyMember } from "@/lib/faculty";
 import {
-  positionHasFlexTime,
-  positionHasTimeOff,
+  roleHasFlexTime,
+  roleHasTimeOff,
   STAFF_APPS,
-  STAFF_POSITIONS,
   STAFF_ROLES,
 } from "@/lib/faculty-apps";
 import type { OutsideResult } from "@/lib/faculty-sync";
+import { cn } from "@/lib/utils";
 import type { AdminFacultyUpdateResponse } from "@/app/api/admin/faculty/[id]/route";
 import type { AdminFacultyPhotoResponse } from "@/app/api/admin/faculty/[id]/photo/route";
 import type { AdminFacultyToddleResponse } from "@/app/api/admin/faculty/[id]/toddle/route";
@@ -136,7 +136,6 @@ interface Draft {
   email: string;
   phone: string;
   role: string;
-  position: string;
   gender: string;
   department: string;
   cardName: string;
@@ -163,7 +162,6 @@ function draftFrom(member: FacultyMember, crews: CrewOption[]): Draft {
     email: member.email,
     phone: member.phone,
     role: member.role,
-    position: member.position,
     gender: member.gender,
     department: member.department,
     cardName: member.cardName,
@@ -240,7 +238,6 @@ function FacultyForm({
     }
     if (draft.phone !== member.phone) out.phone = draft.phone;
     if (draft.role !== member.role) out.role = draft.role;
-    if (draft.position !== member.position) out.position = draft.position;
     if (draft.gender !== member.gender) out.gender = draft.gender;
     if (draft.crewsId !== currentCrewId(member, crews)) {
       out.crewsId = draft.crewsId;
@@ -439,20 +436,40 @@ function FacultyForm({
 
   async function setArchived(archived: boolean) {
     setBusy("archive");
+    // What the archive is about to switch off, for the toast.
+    const hadEmails = member.notifyProfessionalism || member.notifyLunchDetention;
+    const ledCrew = member.crewsId ? member.crewName : null;
     try {
       const res = await request<AdminFacultyUpdateResponse>(
         `/api/admin/faculty/${member.id}`,
         json("PATCH", { archived })
       );
       await onChanged(res.member);
+      // Archiving turns the email switches and the crew off on the
+      // server. Bring the draft along, or it would read as an unsaved
+      // edit that Save Changes then tries to turn back on.
+      setDraft((d) => ({
+        ...d,
+        crewsId: currentCrewId(res.member, crews),
+        notifyProfessionalism: res.member.notifyProfessionalism,
+        notifyLunchDetention: res.member.notifyLunchDetention,
+      }));
       setConfirmArchive(false);
       const saved = archived
         ? `${res.member.name} is archived.`
         : `${res.member.name} is active again.`;
+      const notes = [
+        ...(archived && hadEmails ? ["Their email notifications are off."] : []),
+        ...(archived && ledCrew && !res.member.crewsId
+          ? [`${ledCrew} has no leader now.`]
+          : []),
+        ...res.warnings,
+      ];
+      const description = notes.length > 0 ? notes.join(" ") : undefined;
       if (res.warnings.length > 0) {
-        toast.warning(saved, { description: res.warnings.join(" ") });
+        toast.warning(saved, { description });
       } else {
-        toast.success(saved);
+        toast.success(saved, { description });
       }
     } catch (err) {
       console.error("[FacultyForm.setArchived]", err);
@@ -463,6 +480,26 @@ function FacultyForm({
   }
 
   const locked = busy !== null;
+
+  // What the archive confirmation promises, as one sentence.
+  const archiveSwitchesOff =
+    member.notifyProfessionalism ||
+    member.notifyLunchDetention ||
+    (!!member.crewsId && !!member.crewName);
+  const archiveEffectList = [
+    "They can no longer sign in to the staff apps",
+    ...(member.notifyProfessionalism || member.notifyLunchDetention
+      ? ["their email notifications are turned off"]
+      : []),
+    ...(member.crewsId && member.crewName
+      ? [`they stop leading ${member.crewName}`]
+      : []),
+    ...(member.toddleStaffId ? ["their Toddle account is archived too"] : []),
+  ];
+  const archiveEffects =
+    archiveEffectList.length === 1
+      ? archiveEffectList[0]
+      : `${archiveEffectList.slice(0, -1).join(", ")}, and ${archiveEffectList.at(-1)}`;
 
   return (
     <>
@@ -675,10 +712,20 @@ function FacultyForm({
         {/* ── Role and access ──────────────────────────────────── */}
         <Section
           title="Role and access"
-          description="Admins get the admin tools inside each app. The switches decide which apps a person can open at all. Position is their job, and decides who gets time off."
+          description="Admins get the admin tools inside each app. The switches decide which apps a person can open at all."
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Role" htmlFor="faculty-role">
+            <Field
+              label="Role"
+              htmlFor="faculty-role"
+              hint={
+                roleHasTimeOff(draft.role)
+                  ? "Gets break-week days off, tracked on Staff Time Off."
+                  : roleHasFlexTime(draft.role)
+                    ? "Gets a flex-time bank, tracked on Staff Time Off."
+                    : undefined
+              }
+            >
               <Select
                 value={draft.role || NONE}
                 onValueChange={(v) => set("role", v === NONE ? "" : v)}
@@ -701,35 +748,6 @@ function FacultyForm({
                 </SelectContent>
               </Select>
             </Field>
-            <Field
-              label="Position"
-              htmlFor="faculty-position"
-              hint={
-                positionHasTimeOff(draft.position)
-                  ? "Gets break-week days off, tracked on Staff Time Off."
-                  : positionHasFlexTime(draft.position)
-                    ? "Gets a flex-time bank, tracked on Staff Time Off."
-                    : undefined
-              }
-            >
-              <Select
-                value={draft.position || NONE}
-                onValueChange={(v) => set("position", v === NONE ? "" : v)}
-                disabled={locked}
-              >
-                <SelectTrigger id="faculty-position" className="w-full bg-white">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE}>Not set</SelectItem>
-                  {STAFF_POSITIONS.map((p) => (
-                    <SelectItem key={p} value={p}>
-                      {p}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
           </div>
           <ul className="mt-4 divide-y rounded-md border">
             {STAFF_APPS.map((app) => {
@@ -738,27 +756,21 @@ function FacultyForm({
               // of this page; the server refuses it too.
               const ownApply = isSelf && app.key === "apply";
               return (
-                <li key={app.key} className="flex items-start gap-3 px-3 py-2.5">
-                  <div className="min-w-0 flex-1">
-                    <Label htmlFor={id} className="text-sm font-medium">
-                      {app.label}
-                    </Label>
-                    <p className="text-sm text-muted-foreground">
-                      {ownApply
-                        ? "You can't turn off your own access."
-                        : app.description}
-                    </p>
-                  </div>
-                  <Switch
-                    id={id}
-                    className="mt-1"
-                    checked={draftAccess[app.key]}
-                    disabled={locked || ownApply}
-                    onCheckedChange={(on) =>
-                      set("access", { ...draft.access, [app.key]: on })
-                    }
-                  />
-                </li>
+                <SwitchRow
+                  key={app.key}
+                  id={id}
+                  label={app.label}
+                  description={
+                    ownApply
+                      ? "You can't turn off your own access."
+                      : app.description
+                  }
+                  checked={draftAccess[app.key]}
+                  disabled={locked || ownApply}
+                  onChange={(on) =>
+                    set("access", { ...draft.access, [app.key]: on })
+                  }
+                />
               );
             })}
           </ul>
@@ -771,12 +783,22 @@ function FacultyForm({
         {/* ── Crew ─────────────────────────────────────────────── */}
         <Section
           title="Crew"
-          description="The crew this person leads. Each crew has one leader."
+          description={
+            member.archived
+              ? "Archived staff can't lead a crew. Restore them first."
+              : "The crew this person leads. Each crew has one leader."
+          }
         >
           <Select
             value={String(draft.crewsId)}
             onValueChange={(v) => set("crewsId", Number(v))}
-            disabled={locked || crews.length === 0}
+            // An archived person still holding a crew (archived before
+            // archiving cleared it) can be taken off it, nothing more.
+            disabled={
+              locked ||
+              crews.length === 0 ||
+              (member.archived && !member.crewsId)
+            }
           >
             <SelectTrigger
               aria-label="Crew"
@@ -803,14 +825,25 @@ function FacultyForm({
         </Section>
 
         {/* ── Email notifications ──────────────────────────────── */}
-        <Section title="Email notifications">
+        <Section
+          title="Email notifications"
+          description={
+            member.archived
+              ? "Archived staff get no emails. Restore them to turn these on."
+              : undefined
+          }
+        >
+          {/* Archived: a switch left on from before archiving cleared
+              them can still be turned off, but none can be turned on. */}
           <ul className="divide-y rounded-md border">
             <SwitchRow
               id="faculty-notify-scores"
               label="Score reminder"
               description="The 4 PM reminder to enter professionalism scores."
               checked={draft.notifyProfessionalism}
-              disabled={locked}
+              disabled={
+                locked || (member.archived && !member.notifyProfessionalism)
+              }
               onChange={(on) => set("notifyProfessionalism", on)}
             />
             <SwitchRow
@@ -818,7 +851,9 @@ function FacultyForm({
               label="Lunch detention roster"
               description="Copied on the 11 AM lunch detention list."
               checked={draft.notifyLunchDetention}
-              disabled={locked}
+              disabled={
+                locked || (member.archived && !member.notifyLunchDetention)
+              }
               onChange={(on) => set("notifyLunchDetention", on)}
             />
           </ul>
@@ -908,10 +943,11 @@ function FacultyForm({
           <AlertDialogHeader>
             <AlertDialogTitle>Archive {member.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              They can no longer sign in to the staff apps
-              {member.toddleStaffId ? ", and their Toddle account is archived too" : ""}
-              . Their record and history are kept, and you can restore them
-              from the Archived list.
+              {archiveEffects}. Their record and history are kept, and you can
+              restore them from the Archived list.
+              {archiveSwitchesOff
+                ? " Notifications and crew stay off after a restore until you set them again."
+                : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1039,17 +1075,33 @@ function SwitchRow({
   disabled: boolean;
   onChange: (on: boolean) => void;
 }) {
+  // The whole row is the target, and shows it with a pointer. The
+  // switch and its label already toggle on their own, so a click that
+  // lands on either is left to them; the row handles everything else.
+  // Keyboard and screen readers still go through the switch.
+  const cursor = disabled ? "cursor-not-allowed" : "cursor-pointer";
   return (
-    <li className="flex items-start gap-3 px-3 py-2.5">
+    <li
+      className={cn(
+        "flex items-start gap-3 px-3 py-2.5 transition-colors",
+        cursor,
+        !disabled && "hover:bg-muted/40"
+      )}
+      onClick={(e) => {
+        if (disabled) return;
+        if ((e.target as HTMLElement).closest("button, label")) return;
+        onChange(!checked);
+      }}
+    >
       <div className="min-w-0 flex-1">
-        <Label htmlFor={id} className="text-sm font-medium">
+        <Label htmlFor={id} className={cn("text-sm font-medium", cursor)}>
           {label}
         </Label>
         <p className="text-sm text-muted-foreground">{description}</p>
       </div>
       <Switch
         id={id}
-        className="mt-1"
+        className={cn("mt-1", cursor)}
         checked={checked}
         disabled={disabled}
         onCheckedChange={onChange}

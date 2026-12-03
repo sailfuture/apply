@@ -59,7 +59,7 @@ import { formatDateUs } from "@/lib/us-date";
 import type { AdminTimeOffResponse } from "@/app/api/admin/time-off/route";
 
 /**
- * AmeriCorps flex time: an hours bank per person. Hours worked beyond
+ * AmeriCorps Members' flex time: an hours bank per person. Hours worked beyond
  * the schedule are logged as earned, time taken off as used, and the
  * balance is the difference.
  */
@@ -114,7 +114,7 @@ export function TimeOffFlexPanel({
   return (
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
       <TimeOffPeopleList
-        label="AmeriCorps members"
+        label="AmeriCorps Members"
         people={flexStaff}
         selectedId={selected.id}
         onSelect={setPickedId}
