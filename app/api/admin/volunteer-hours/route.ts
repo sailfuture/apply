@@ -40,6 +40,78 @@ export interface AdminVolunteerHoursResponse {
   days: XanoSchoolCalendarDay[];
 }
 
+/** A family whose entry didn't save, with a message an admin can act on. */
+export interface FailedFamily {
+  familyId: number;
+  error: string;
+  /** Xano was busy or restarting; nothing was saved, safe to retry. */
+  busy?: boolean;
+}
+
+/** Xano's own "busy / restarting" answers (its nginx page on a 503). */
+const BUSY_ERROR = /^Xano error (429|502|503|504)\b/;
+
+const BUSY_MESSAGE =
+  "The database was busy and didn't save this. Nothing was added, so it's safe to try again in a minute.";
+
+function isBusyError(err: unknown): boolean {
+  return err instanceof Error && BUSY_ERROR.test(err.message);
+}
+
+/** Turn a Xano failure into one sentence, never a raw HTML error page. */
+function friendlySaveError(err: unknown): string {
+  if (isBusyError(err)) return BUSY_MESSAGE;
+  const msg = err instanceof Error ? err.message : "";
+  if (!msg || /<html/i.test(msg)) return "Couldn't save hours.";
+  return msg;
+}
+
+type NewEntry = Omit<
+  XanoVolunteerHours,
+  "id" | "created_at" | "activity_description" | "activity_category"
+>;
+
+/**
+ * Create one entry, riding out a moment of Xano being busy.
+ *
+ * Xano shares one instance with the student dashboard and Passage
+ * Logs, and under load its nginx answers 503 "Service Temporarily
+ * Unavailable" (2026-12-02: Laura adding 2 hours for one family).
+ * Reads already retry that (lib/xano-fetch.ts); writes don't, because
+ * a write Xano finished after we gave up would be repeated. So here,
+ * after a busy answer, we wait, read the family's entries straight
+ * from Xano, and write again only if no matching row is there. If
+ * that check can't run, we don't write again: the family is reported
+ * as failed rather than risk logging the hours twice.
+ */
+async function createEntry(row: NewEntry): Promise<XanoVolunteerHours> {
+  const startedAt = Date.now();
+  try {
+    return await xano.volunteerHours.create(row);
+  } catch (err) {
+    if (!isBusyError(err)) throw err;
+    await new Promise((r) => setTimeout(r, 1500));
+    const saved = await xano.volunteerHours
+      .getByFamilyStrict(
+        row.registration_families_id,
+        row.registration_school_years_id
+      )
+      .catch(() => null);
+    if (saved === null) throw err;
+    const match = saved.find(
+      (e) =>
+        e.entry_date === row.entry_date &&
+        Number(e.hours) === row.hours &&
+        Number(e.school_calendar_events_id || 0) ===
+          row.school_calendar_events_id &&
+        (e.note ?? "").trim() === (row.note ?? "").trim() &&
+        Number(e.created_at) >= startedAt - 60_000
+    );
+    if (match) return match;
+    return await xano.volunteerHours.create(row);
+  }
+}
+
 /**
  * Admin volunteer-hours workspace data + bulk entry creation.
  *
@@ -231,10 +303,15 @@ export async function POST(req: NextRequest) {
 
     const now = Date.now();
     const created: XanoVolunteerHours[] = [];
+    const failed: FailedFamily[] = [];
     for (let i = 0; i < familyIds.length; i += 10) {
-      const chunk = await Promise.all(
-        familyIds.slice(i, i + 10).map((familyId) =>
-          xano.volunteerHours.create({
+      const ids = familyIds.slice(i, i + 10);
+      // allSettled, not all: one family hitting a busy Xano must not
+      // hide the rows that DID save, or the admin retries the whole
+      // batch and everyone else gets their hours twice.
+      const results = await Promise.allSettled(
+        ids.map((familyId) =>
+          createEntry({
             registration_families_id: familyId,
             registration_school_years_id: yearId,
             entry_date: entryDate,
@@ -248,10 +325,30 @@ export async function POST(req: NextRequest) {
           })
         )
       );
-      created.push(...chunk);
+      results.forEach((r, j) => {
+        if (r.status === "fulfilled") {
+          created.push(r.value);
+        } else {
+          console.error(
+            `[/api/admin/volunteer-hours] create failed for family ${ids[j]}:`,
+            r.reason
+          );
+          failed.push({
+            familyId: ids[j],
+            error: friendlySaveError(r.reason),
+            busy: isBusyError(r.reason),
+          });
+        }
+      });
     }
 
-    return NextResponse.json({ created }, { status: 201 });
+    if (created.length === 0) {
+      return NextResponse.json(
+        { error: failed[0]?.error ?? "Couldn't save hours.", created, failed },
+        { status: failed.some((f) => f.busy) ? 503 : 500 }
+      );
+    }
+    return NextResponse.json({ created, failed }, { status: 201 });
   } catch (err) {
     return handleAdminError(err);
   }

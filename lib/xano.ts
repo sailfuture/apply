@@ -5305,6 +5305,39 @@ export const xano = {
     },
 
     /**
+     * Same read as `getByFamily`, straight from Xano, but it THROWS on
+     * a failed request instead of answering `[]`. For the write path's
+     * "did Xano save it anyway?" check after a busy error: there a
+     * swallowed error would read as "not saved" and the retry would
+     * log the hours twice.
+     */
+    async getByFamilyStrict(
+      familyId: number,
+      yearId: number
+    ): Promise<XanoVolunteerHours[]> {
+      const url = new URL(
+        `${getXanoHost()}/api:2GcBXyoA/registration_families_volunteer_hours_by_family`
+      );
+      url.searchParams.set("registration_families_id", String(familyId));
+      url.searchParams.set("registration_school_years_id", String(yearId));
+      const res = await xanoFetch(
+        url.toString(),
+        { cache: "no-store" },
+        { fresh: true }
+      );
+      if (!res.ok) throw new Error(`Xano error ${res.status}: ${await res.text()}`);
+      const body = await res.json();
+      if (!Array.isArray(body)) {
+        throw new Error("Xano error: volunteer hours read was not a list");
+      }
+      return (body as XanoVolunteerHours[]).filter(
+        (r) =>
+          Number(r.registration_families_id) === familyId &&
+          Number(r.registration_school_years_id) === yearId
+      );
+    },
+
+    /**
      * Every entry a family has, across every school year — what the
      * hard-delete cascade needs so no hour rows are orphaned behind a
      * deleted family.

@@ -1503,6 +1503,8 @@ function AttendeesDialog({
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // Some families saved and some didn't: closing must still refresh.
+  const [savedSome, setSavedSome] = useState(false);
   const [hours, setHours] = useState(
     event.volunteer_hour_total ? String(event.volunteer_hour_total) : ""
   );
@@ -1559,6 +1561,22 @@ function AttendeesDialog({
         const err = await res.json().catch(() => null);
         throw new Error(err?.error ?? `Save failed (${res.status})`);
       }
+      const body = (await res.json().catch(() => null)) as {
+        created?: unknown[];
+        failed?: { familyId: number; error: string }[];
+      } | null;
+      const failed = body?.failed ?? [];
+      if (failed.length > 0) {
+        // Keep the dialog open on just the families that didn't save,
+        // so one more click finishes the job without doubling anyone.
+        const savedCount = body?.created?.length ?? 0;
+        setSavedSome(true);
+        setSelected(new Set(failed.map((f) => f.familyId)));
+        toast.error(
+          `Saved for ${savedCount} famil${savedCount === 1 ? "y" : "ies"}. ${failed.length} didn't save: ${failed[0].error} They're still selected.`
+        );
+        return;
+      }
       toast.success(
         `Credited ${selected.size} famil${selected.size === 1 ? "y" : "ies"} ${formatHours(hoursNum)} hours.`
       );
@@ -1574,7 +1592,7 @@ function AttendeesDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !saving && !o && onDone(false)}>
+    <Dialog open onOpenChange={(o) => !saving && !o && onDone(savedSome)}>
       <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
         <DialogHeader className="border-b px-5 py-4 pr-12">
           <DialogTitle>Attendees · {event.title}</DialogTitle>
@@ -1727,7 +1745,7 @@ function AttendeesDialog({
             size="sm"
             className="bg-white"
             disabled={saving}
-            onClick={() => onDone(false)}
+            onClick={() => onDone(savedSome)}
           >
             Close
           </Button>
@@ -1771,6 +1789,8 @@ function BulkHoursDialog({
 }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // Some families saved and some didn't: closing must still refresh.
+  const [savedSome, setSavedSome] = useState(false);
   const [date, setDate] = useState("");
   const [hours, setHours] = useState("");
   const [eventId, setEventId] = useState("0");
@@ -1838,6 +1858,22 @@ function BulkHoursDialog({
         const err = await res.json().catch(() => null);
         throw new Error(err?.error ?? `Save failed (${res.status})`);
       }
+      const body = (await res.json().catch(() => null)) as {
+        created?: unknown[];
+        failed?: { familyId: number; error: string }[];
+      } | null;
+      const failed = body?.failed ?? [];
+      if (failed.length > 0) {
+        // Keep the dialog open on just the families that didn't save,
+        // so one more click finishes the job without doubling anyone.
+        const savedCount = body?.created?.length ?? 0;
+        setSavedSome(true);
+        setSelected(new Set(failed.map((f) => f.familyId)));
+        toast.error(
+          `Saved for ${savedCount} famil${savedCount === 1 ? "y" : "ies"}. ${failed.length} didn't save: ${failed[0].error} They're still selected.`
+        );
+        return;
+      }
       toast.success(
         `Logged ${formatHours(hoursNum)} hours for ${selected.size} famil${selected.size === 1 ? "y" : "ies"}.`
       );
@@ -1853,7 +1889,7 @@ function BulkHoursDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(o) => !saving && !o && onDone(false)}>
+    <Dialog open onOpenChange={(o) => !saving && !o && onDone(savedSome)}>
       <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
         <DialogHeader className="border-b px-5 py-4 pr-12">
           <DialogTitle>Add hours for multiple families</DialogTitle>
@@ -2008,7 +2044,7 @@ function BulkHoursDialog({
             size="sm"
             className="bg-white"
             disabled={saving}
-            onClick={() => onDone(false)}
+            onClick={() => onDone(savedSome)}
           >
             Cancel
           </Button>
