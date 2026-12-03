@@ -90,6 +90,10 @@ import { APOSTROPHE_VARIANTS } from "@/lib/search-text";
  *  both surfaces show the same target. */
 const HOURS_GOAL = 40;
 
+/** Shown when Xano drops a note: the hours are in, the note isn't. */
+const NOTE_NOT_SAVED =
+  "The database isn't storing notes yet, so the hours are in without it.";
+
 /** Trim trailing zeros so whole hours read as "12" not "12.00". */
 function formatHours(value: number): string {
   if (!Number.isFinite(value)) return "0";
@@ -1362,7 +1366,16 @@ function EntryDialog({
         const err = await res.json().catch(() => null);
         throw new Error(err?.error ?? `Save failed (${res.status})`);
       }
-      toast.success(existing ? "Entry updated." : "Entry added.");
+      const saved = (await res.json().catch(() => null)) as {
+        noteNotSaved?: boolean;
+      } | null;
+      if (saved?.noteNotSaved) {
+        toast.warning(
+          `${existing ? "Entry updated" : "Hours added"}, but the note didn't save. ${NOTE_NOT_SAVED}`
+        );
+      } else {
+        toast.success(existing ? "Entry updated." : "Entry added.");
+      }
       onDone(true);
     } catch (err) {
       console.error("Failed to save entry:", err);
@@ -1564,6 +1577,7 @@ function AttendeesDialog({
       const body = (await res.json().catch(() => null)) as {
         created?: unknown[];
         failed?: { familyId: number; error: string }[];
+        noteNotSaved?: boolean;
       } | null;
       const failed = body?.failed ?? [];
       if (failed.length > 0) {
@@ -1861,6 +1875,7 @@ function BulkHoursDialog({
       const body = (await res.json().catch(() => null)) as {
         created?: unknown[];
         failed?: { familyId: number; error: string }[];
+        noteNotSaved?: boolean;
       } | null;
       const failed = body?.failed ?? [];
       if (failed.length > 0) {
@@ -1874,9 +1889,12 @@ function BulkHoursDialog({
         );
         return;
       }
-      toast.success(
-        `Logged ${formatHours(hoursNum)} hours for ${selected.size} famil${selected.size === 1 ? "y" : "ies"}.`
-      );
+      const logged = `Logged ${formatHours(hoursNum)} hours for ${selected.size} famil${selected.size === 1 ? "y" : "ies"}`;
+      if (body?.noteNotSaved) {
+        toast.warning(`${logged}, but the note didn't save. ${NOTE_NOT_SAVED}`);
+      } else {
+        toast.success(`${logged}.`);
+      }
       onDone(true);
     } catch (err) {
       console.error("Failed to bulk-add hours:", err);

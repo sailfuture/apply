@@ -104,7 +104,9 @@ async function createEntry(row: NewEntry): Promise<XanoVolunteerHours> {
         Number(e.hours) === row.hours &&
         Number(e.school_calendar_events_id || 0) ===
           row.school_calendar_events_id &&
-        (e.note ?? "").trim() === (row.note ?? "").trim() &&
+        // Not the note: when Xano drops it (no `note` input on the
+        // endpoint), the saved row reads "" and a note check would
+        // miss the row that DID save and write the hours twice.
         Number(e.created_at) >= startedAt - 60_000
     );
     if (match) return match;
@@ -348,7 +350,16 @@ export async function POST(req: NextRequest) {
         { status: failed.some((f) => f.busy) ? 503 : 500 }
       );
     }
-    return NextResponse.json({ created, failed }, { status: 201 });
+    // Xano answers with the row as stored. A note sent but missing
+    // from that row means Xano dropped it (the endpoint has no `note`
+    // input, or the table has no `note` column) — say so instead of
+    // letting the dialog report a clean save.
+    const noteNotSaved =
+      note !== "" && created.some((r) => (r.note ?? "").trim() !== note);
+    return NextResponse.json(
+      { created, failed, noteNotSaved },
+      { status: 201 }
+    );
   } catch (err) {
     return handleAdminError(err);
   }

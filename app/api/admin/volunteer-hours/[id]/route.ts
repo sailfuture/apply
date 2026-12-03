@@ -86,7 +86,12 @@ export async function PATCH(
     patch.edited_at = Date.now();
 
     const updated = await xano.volunteerHours.update(id, patch);
-    return NextResponse.json(updated);
+    // A note sent but not on the row Xano returns was dropped by Xano
+    // (see the POST route): flag it so the dialog doesn't say "saved".
+    const noteNotSaved =
+      typeof patch.note === "string" &&
+      (updated?.note ?? "").trim() !== patch.note.trim();
+    return NextResponse.json({ ...updated, noteNotSaved });
   } catch (err) {
     return handleAdminError(err);
   }
