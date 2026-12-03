@@ -11,10 +11,12 @@
  *                       off (Operations → Staff Time Off).
  *   Educator          — a teacher.
  *   AmeriCorps Member — gets a flex-time hours bank on the same page.
+ *   Work Based Learning — the work-based learning team (added
+ *                       2026-12-02); no time off of its own.
  *   Staff             — everyone else.
  *
  * Every staff app treats "Admin" as the admin tier and anything else as
- * a regular user, so the other four differ only in what Apply does with
+ * a regular user, so the other five differ only in what Apply does with
  * them: time off, and which table of the staff list they are in.
  *
  * One value means nobody is two of these. In particular an Admin gets
@@ -45,6 +47,7 @@ export const STAFF_ROLES = [
   "Senior Educator",
   "Educator",
   "AmeriCorps Member",
+  "Work Based Learning",
   "Staff",
 ] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
@@ -59,6 +62,7 @@ export const STAFF_ROLE_PLURAL: Record<StaffRole, string> = {
   "Senior Educator": "Senior Educators",
   Educator: "Educators",
   "AmeriCorps Member": "AmeriCorps Members",
+  "Work Based Learning": "Work Based Learning",
   Staff: "Staff",
 };
 
