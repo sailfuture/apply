@@ -1,6 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin, handleAdminError } from "@/lib/admin-auth";
-import { xano, activeStripeSubscriptionId } from "@/lib/xano";
+import {
+  xano,
+  activeStripeSubscriptionId,
+  type XanoStudentRegistrationProgress,
+} from "@/lib/xano";
+
+/**
+ * Columns on a registration progress row that say nothing about the
+ * family's work: identity, bookkeeping and the archive flag.
+ */
+const REG_PROGRESS_BOOKKEEPING = new Set([
+  "id",
+  "created_at",
+  "registration_families_id",
+  "registration_school_years_id",
+  "registration_type_id",
+  "last_edited",
+  "isArchived",
+]);
+
+/**
+ * True when a registration progress row holds no work: no step done,
+ * no signature, no agreement, no admin check. Such rows are created
+ * just by opening a family's registration for a year (`resolve()` is
+ * read-or-create), so a family can carry an empty one for a year they
+ * never started. Same emptiness rule as the progress dedupe's merge
+ * (`mergeProgressFields` in lib/xano.ts), so anything this calls empty
+ * is something the dedupe would have thrown away anyway. A column we
+ * don't know with a non-empty default makes every row look worked,
+ * which fails safe (the move is refused, as before).
+ */
+function isBlankRegProgress(row: XanoStudentRegistrationProgress): boolean {
+  return Object.entries(row).every(([key, v]) => {
+    if (REG_PROGRESS_BOOKKEEPING.has(key)) return true;
+    if (v === null || v === undefined) return true;
+    if (typeof v === "boolean") return v === false;
+    if (typeof v === "number") return v === 0 || !Number.isFinite(v);
+    if (typeof v === "string") return v.trim().length === 0;
+    if (Array.isArray(v)) return v.length === 0;
+    if (typeof v === "object") return Object.keys(v as object).length === 0;
+    return true;
+  });
+}
 
 /**
  * Move an applying or registering family's paperwork to a different
@@ -130,8 +172,17 @@ export async function POST(
     const sourceRegProgress = forFamily(sourceRegProgressAll).filter(
       (r) => r.isArchived !== true
     );
-    const targetRegProgress = forFamily(targetRegProgressAll).filter(
-      (r) => r.isArchived !== true
+    // Every target-year row counts here, archived ones too: the
+    // progress resolver doesn't skip archived rows, so an archived row
+    // left beside the moved one would be "deduped" into it on the next
+    // read (its isArchived=true copied onto the live row, then deleted),
+    // quietly archiving the family's registration.
+    const targetRegProgressRows = forFamily(targetRegProgressAll);
+    const blankTargetRegProgress = targetRegProgressRows.filter(
+      isBlankRegProgress
+    );
+    const workedTargetRegProgress = targetRegProgressRows.filter(
+      (r) => !isBlankRegProgress(r)
     );
     if (sourceRegProgress.some((r) => r.isRegistrationConfirmed === true)) {
       return NextResponse.json(
@@ -199,10 +250,19 @@ export async function POST(
         { status: 409 }
       );
     }
-    if (sourceRegProgress.length > 0 && targetRegProgress.length > 0) {
+    // An empty target row (someone opened the family's registration
+    // for that year and nothing was ever done in it) is retired below.
+    // Only a row with real work in it stops the move. It used to say
+    // "Archive it first", but an empty row never shows in the
+    // Registrations queues (a family with no application for that year
+    // isn't listed), so there was nothing to find, and archiving would
+    // not have helped (see above).
+    if (sourceRegProgress.length > 0 && workedTargetRegProgress.length > 0) {
       return NextResponse.json(
         {
-          error: `This family already has registration progress for ${yearName(toYearId)}. Archive it first.`,
+          error: `This family already has a ${yearName(toYearId)} registration with work saved in it (registration progress #${workedTargetRegProgress
+            .map((r) => r.id)
+            .join(", #")}), and it can't be merged with the ${yearName(fromYearId)} one. It needs clearing in the database before the move.`,
         },
         { status: 409 }
       );
@@ -233,6 +293,11 @@ export async function POST(
         await xano.familyApplicationProgress.update(p.id, {
           is_archived: true,
         });
+      }
+      if (sourceRegProgress.length > 0) {
+        for (const r of blankTargetRegProgress) {
+          await xano.studentRegistrationProgress.delete(r.id);
+        }
       }
       for (const app of sourceApps) {
         await xano.applications.update(app.id, {
