@@ -85,10 +85,11 @@ import type {
 } from "@/app/api/admin/volunteer-hours/route";
 import type { XanoVolunteerHours } from "@/lib/xano";
 import { APOSTROPHE_VARIANTS } from "@/lib/search-text";
-
-/** Annual goal — in lockstep with the parent dashboard's constant so
- *  both surfaces show the same target. */
-const HOURS_GOAL = 40;
+import {
+  FULL_YEAR_VOLUNTEER_HOURS,
+  VOLUNTEER_HOURS_PER_MONTH,
+  describeVolunteerGoal,
+} from "@/lib/volunteer-goal";
 
 /** Shown when Xano drops a note: the hours are in, the note isn't. */
 const NOTE_NOT_SAVED =
@@ -254,7 +255,8 @@ export default function AdminVolunteerHoursPage() {
     const enrolled = familyRows.filter((r) => r.family.enrolled);
     return {
       enrolledCount: enrolled.length,
-      atGoal: enrolled.filter((r) => r.approved >= HOURS_GOAL).length,
+      atGoal: enrolled.filter((r) => r.approved >= r.family.goal.goal)
+        .length,
       approvedTotal: enrolled.reduce((s, r) => s + r.approved, 0),
       pendingCount: pendingEntries.length,
     };
@@ -396,9 +398,11 @@ export default function AdminVolunteerHoursPage() {
         <div>
           <h1 className="text-2xl font-bold">Volunteer Hours</h1>
           <p className="text-sm text-muted-foreground">
-            Track each enrolled family&rsquo;s progress toward the{" "}
-            {HOURS_GOAL}-hour annual minimum, review submitted hours, and
-            credit families for parent events.
+            Track each enrolled family&rsquo;s progress toward their
+            annual minimum ({FULL_YEAR_VOLUNTEER_HOURS} hours, or{" "}
+            {VOLUNTEER_HOURS_PER_MONTH} a month from the enrollment month
+            for a family that joined mid-year), review submitted hours,
+            and credit families for parent events.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -457,7 +461,7 @@ export default function AdminVolunteerHoursPage() {
               value={String(stats.enrolledCount)}
             />
             <StatCard
-              label={`At ${HOURS_GOAL}-hour goal`}
+              label="At their goal"
               value={`${stats.atGoal} / ${stats.enrolledCount}`}
             />
             <StatCard
@@ -768,7 +772,7 @@ export default function AdminVolunteerHoursPage() {
                       Pending
                     </TableHead>
                     <TableHead className="hidden w-64 lg:table-cell">
-                      Progress to {HOURS_GOAL} hrs
+                      Progress to goal
                     </TableHead>
                     <TableHead className="w-12">
                       <span className="sr-only">Open</span>
@@ -789,11 +793,9 @@ export default function AdminVolunteerHoursPage() {
                     </TableRow>
                   ) : (
                     rankedFamilyRows.map(({ family, approved, pending }) => {
-                      const pct = Math.min(
-                        100,
-                        (approved / HOURS_GOAL) * 100
-                      );
-                      const atGoal = approved >= HOURS_GOAL;
+                      const goal = family.goal.goal;
+                      const pct = Math.min(100, (approved / goal) * 100);
+                      const atGoal = approved >= goal;
                       return (
                         <TableRow
                           key={family.id}
@@ -827,8 +829,9 @@ export default function AdminVolunteerHoursPage() {
                                     ? "font-medium text-emerald-700"
                                     : "text-muted-foreground"
                                 )}
+                                title={describeVolunteerGoal(family.goal)}
                               >
-                                {formatHours(approved)} / {HOURS_GOAL}
+                                {formatHours(approved)} / {goal}
                               </span>
                             </div>
                           </TableCell>
@@ -1103,6 +1106,17 @@ function FamilyNameCell({
           Not enrolled
         </span>
       ) : null}
+      {family.enrolled && family.goal.months < 12 ? (
+        <span
+          className="ml-1.5 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-px text-[10px] font-medium text-sky-700 align-middle"
+          title={describeVolunteerGoal(family.goal)}
+        >
+          {family.goal.goal} hrs
+          {family.goal.startLabel
+            ? ` · from ${family.goal.startLabel.split(" ")[0].slice(0, 3)}`
+            : ""}
+        </span>
+      ) : null}
       {family.students ? (
         <span className="font-normal text-muted-foreground">
           <span aria-hidden="true" className="mx-1.5">
@@ -1159,8 +1173,15 @@ function FamilySheet({
             <StageNameLink familyId={family.id}>{family.name}</StageNameLink>
           </SheetTitle>
           <SheetDescription className="text-xs">
-            {formatHours(approved)} of {HOURS_GOAL} hours approved
+            {formatHours(approved)} of {family.goal.goal} hours approved
             {pending ? ` · ${formatHours(pending)} pending` : ""}
+            {family.goal.months < 12
+              ? ` · prorated: ${VOLUNTEER_HOURS_PER_MONTH} a month${
+                  family.goal.startLabel
+                    ? ` from ${family.goal.startLabel}`
+                    : ""
+                } (${family.goal.months} months)`
+              : ""}
           </SheetDescription>
         </SheetHeader>
 
@@ -1449,7 +1470,7 @@ function EntryDialog({
           </div>
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="entry-approved" className="text-xs font-normal">
-              Approved (counts toward the {HOURS_GOAL}-hour goal)
+              Approved (counts toward the family&rsquo;s goal)
             </Label>
             <Switch
               id="entry-approved"
@@ -1966,7 +1987,7 @@ function BulkHoursDialog({
           </div>
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor="bulk-approved" className="text-xs font-normal">
-              Approved (counts toward the {HOURS_GOAL}-hour goal)
+              Approved (counts toward the family&rsquo;s goal)
             </Label>
             <Switch
               id="bulk-approved"

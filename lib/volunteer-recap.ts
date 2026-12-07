@@ -6,10 +6,7 @@ import {
 } from "@/lib/school-calendar";
 import { buildYearFamilies } from "@/lib/year-families";
 import type { VolunteerHoursRecapContext } from "@/lib/emails/templates";
-
-/** Annual goal, in lockstep with the admin page and the parent
- *  dashboard. */
-export const VOLUNTEER_HOURS_GOAL = 40;
+import { familyVolunteerGoals, householdGoal } from "@/lib/volunteer-goal";
 
 /** `template` value on the email log rows these sends write. */
 export const VOLUNTEER_RECAP_TAG = "volunteer-hours-recap";
@@ -58,7 +55,9 @@ function schoolToday(): string {
  * Builds the recap for every ENROLLED family of one school year from
  * the same tables the admin Volunteer Hours page reads, so the email
  * and the page always agree: completed = approved hours, remaining =
- * goal minus approved.
+ * goal minus approved. The goal is the household's own: 40 for a full
+ * year, 3 a month from the enrollment month for a mid-year family
+ * (lib/volunteer-goal.ts).
  *
  * Any failed read THROWS. A recap built from half the data would tell
  * a family they have fewer hours than they do, so nothing is sent.
@@ -128,6 +127,13 @@ export async function loadVolunteerRecaps(
     list.push(e);
     entriesByFamily.set(fid, list);
   }
+
+  const goals = familyVolunteerGoals({
+    yearId,
+    year,
+    applications,
+    students,
+  });
 
   const parentById = new Map(parents.map((p) => [p.id, p]));
   const familyRowById = new Map(families.map((f) => [f.id, f]));
@@ -201,6 +207,7 @@ export async function loadVolunteerRecaps(
     const sum = (list: typeof entries) =>
       list.reduce((s, e) => s + (Number(e.hours) || 0), 0);
     const completed = sum(approved);
+    const goal = householdGoal(goals, ids).goal;
 
     out.push({
       id: ids[0],
@@ -210,9 +217,9 @@ export async function loadVolunteerRecaps(
       emails: [...new Set(h.emails)],
       context: {
         year_name: yearName,
-        goal_hours: VOLUNTEER_HOURS_GOAL,
+        goal_hours: goal,
         hours_completed: completed,
-        hours_remaining: Math.max(0, VOLUNTEER_HOURS_GOAL - completed),
+        hours_remaining: Math.max(0, goal - completed),
         hours_pending: sum(entries.filter((e) => !e.is_approved)),
         credited: approved.map((e) => {
           const ev = eventById.get(Number(e.school_calendar_events_id));

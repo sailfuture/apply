@@ -1370,7 +1370,8 @@ export function autopayPaymentFailed(
 export interface VolunteerHoursRecapContext {
   /** "2026–2027" — the school year the hours count toward. */
   year_name: string;
-  /** Annual goal in hours (40). */
+  /** The family's goal in hours: 40 for a full year, 3 a month from
+   *  the enrollment month for a mid-year family. */
   goal_hours: number;
   /** Approved hours only — what the parent dashboard counts. */
   hours_completed: number;

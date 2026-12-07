@@ -49,10 +49,12 @@ import type {
   ParentVolunteerEvent,
   VolunteerEventsResponse,
 } from "@/app/api/volunteer-events/route";
-
-/** Annual goal — kept in lockstep with the constant on the dashboard
- *  summary card so the two surfaces show the same target. */
-const VOLUNTEER_HOURS_GOAL = 40;
+import type { VolunteerGoalResponse } from "@/app/api/volunteer-hours/goal/route";
+import {
+  FULL_YEAR_GOAL,
+  FULL_YEAR_VOLUNTEER_HOURS,
+  VOLUNTEER_HOURS_PER_MONTH,
+} from "@/lib/volunteer-goal";
 
 interface VolunteerHoursEntry {
   id: number;
@@ -107,7 +109,9 @@ function formatEntryDate(iso: string): string {
  * Academy events.
  *
  * Two totals are surfaced separately because approval gates the canonical
- * count: only `is_approved=true` rows count toward the 40-hour goal, but
+ * count: only `is_approved=true` rows count toward the family's goal
+ * (40 hours, or 3 a month from the enrollment month for a family that
+ * joined mid-year: /api/volunteer-hours/goal), but
  * pending entries are still shown so families know admin has logged them.
  */
 export default function VolunteerHoursPage() {
@@ -188,11 +192,20 @@ export default function VolunteerHoursPage() {
     };
   }, [entriesData, yearId]);
 
-  const progressPct = Math.min(
-    100,
-    (approvedHours / VOLUNTEER_HOURS_GOAL) * 100
+  // This family's goal for the year: 40, or 3 a month from their
+  // enrollment month when they joined mid-year. Until it loads (or if
+  // it can't be read) the page shows the full-year goal.
+  const { data: goalData } = useSWR<VolunteerGoalResponse>(
+    yearId ? `/api/volunteer-hours/goal?yearId=${yearId}` : null,
+    fetcher,
+    { revalidateOnFocus: false, dedupingInterval: 60000 }
   );
-  const remaining = Math.max(0, VOLUNTEER_HOURS_GOAL - approvedHours);
+  const goalInfo = goalData ?? FULL_YEAR_GOAL;
+  const goal = goalInfo.goal;
+  const prorated = goalInfo.months < 12;
+
+  const progressPct = Math.min(100, (approvedHours / goal) * 100);
+  const remaining = Math.max(0, goal - approvedHours);
 
   // `yearId` can still be resolving: without `?yearId=` in the URL it's
   // derived from the family's applications, and until those arrive
@@ -240,11 +253,15 @@ export default function VolunteerHoursPage() {
             ? `${yearName} academic year — volunteer hours`
             : "Volunteer hours"
         }
-        subtitle="40 hours per family per academic year, or 8 per term over 5 academic terms. Hours are logged by the admissions team as you volunteer at Academy events."
+        subtitle={
+          prorated
+            ? `Your family joined${goalInfo.startLabel ? ` in ${goalInfo.startLabel}` : " mid-year"}, so your goal is ${goal} hours: ${VOLUNTEER_HOURS_PER_MONTH} for each of the ${goalInfo.months} months you're enrolled. Hours are logged by the admissions team as you volunteer at Academy events.`
+            : `${FULL_YEAR_VOLUNTEER_HOURS} hours per family per academic year, or 8 per term over 5 academic terms. Hours are logged by the admissions team as you volunteer at Academy events.`
+        }
       />
 
       {/* Running total + progress bar — gives parents the at-a-glance
-          answer to "how far am I from the 40-hour goal." Only approved
+          answer to "how far am I from our goal." Only approved
           entries count, so the bar reflects what admin has ratified.
           Pending hours are surfaced separately when present. */}
       {loading ? (
@@ -256,14 +273,14 @@ export default function VolunteerHoursPage() {
               Approved hours this year
             </p>
             <p className="text-xs text-muted-foreground">
-              Goal: {VOLUNTEER_HOURS_GOAL} hours
+              Goal: {goal} hours{prorated ? " (prorated)" : ""}
             </p>
           </div>
           <p className="mt-1 text-3xl font-semibold">
             {formatHours(approvedHours)}
             <span className="text-base font-normal text-muted-foreground">
               {" / "}
-              {VOLUNTEER_HOURS_GOAL}
+              {goal}
             </span>
           </p>
           <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted">

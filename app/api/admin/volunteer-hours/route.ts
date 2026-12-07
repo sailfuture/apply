@@ -8,11 +8,18 @@ import type {
   XanoVolunteerHours,
 } from "@/lib/xano";
 import { buildYearFamilies, type YearFamily } from "@/lib/year-families";
+import {
+  familyVolunteerGoals,
+  goalFor,
+  type VolunteerGoal,
+} from "@/lib/volunteer-goal";
 
 /** One family row for the volunteer-hours page — every family the
  *  admin could credit, flagged with whether they're enrolled for the
- *  year (the 40-hour tracker lists enrolled families). */
-export type VolunteerFamily = YearFamily;
+ *  year (the tracker lists enrolled families), with the hours they
+ *  owe: 40 for a full year, 3 a month from their enrollment month for
+ *  a family that joined mid-year (see lib/volunteer-goal.ts). */
+export type VolunteerFamily = YearFamily & { goal: VolunteerGoal };
 
 /** Calendar event joined with its day's date (events pin to a
  *  `school_calendar` day row, which owns the date). */
@@ -149,6 +156,7 @@ async function handleGET(req: NextRequest) {
       appsR,
       studentsR,
       rsvpsR,
+      yearR,
     ] = await Promise.allSettled([
       xano.volunteerHours.getAll(),
       xano.families.getAll(),
@@ -159,6 +167,7 @@ async function handleGET(req: NextRequest) {
       xano.applications.getAll(),
       xano.students.getAll(),
       xano.eventRsvps.getAll(),
+      xano.schoolYears.getById(yearId),
     ]);
     const val = <T,>(r: PromiseSettledResult<T[]>): T[] =>
       r.status === "fulfilled" ? r.value : [];
@@ -167,6 +176,7 @@ async function handleGET(req: NextRequest) {
       ["families", familiesR],
       ["days", daysR],
       ["events", eventsR],
+      ["school year", yearR],
     ] as const) {
       if (r.status === "rejected") {
         console.error(
@@ -183,6 +193,15 @@ async function handleGET(req: NextRequest) {
       (a.entry_date ?? "").localeCompare(b.entry_date ?? "")
     );
 
+    // Each family's goal from its enrollment month. With the school
+    // year unreadable every family reads as a full year (40), which is
+    // what the page showed before goals were prorated.
+    const goals = familyVolunteerGoals({
+      yearId,
+      year: yearR.status === "fulfilled" ? yearR.value : null,
+      applications: val(appsR),
+      students: val(studentsR),
+    });
     const families: VolunteerFamily[] = buildYearFamilies({
       yearId,
       families: val(familiesR),
@@ -190,7 +209,7 @@ async function handleGET(req: NextRequest) {
       srp: val(srpR),
       applications: val(appsR),
       students: val(studentsR),
-    });
+    }).map((f) => ({ ...f, goal: goalFor(goals, f.id) }));
 
     const days = val(daysR);
     const dateByDay = new Map(days.map((d) => [d.id, d.date]));
