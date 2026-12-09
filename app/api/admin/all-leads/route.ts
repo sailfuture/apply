@@ -11,6 +11,7 @@ import {
   type XanoTour,
 } from "@/lib/xano";
 import { leadConvertedFamilyId } from "@/lib/lead-conversion";
+import { SUMMER_CAMP, campLabel, campOf } from "@/lib/camps";
 
 /**
  * All Leads — every pre-application lead across the four recruitment
@@ -393,11 +394,19 @@ async function handleGET(req: NextRequest) {
           rating: Number(c.interest_level) || 0,
           followed_up: c.isFollowedUp === true,
           last_reach_out: reachOut(`camp-${c.id}`, c.last_reach_out),
-          detail: c.attended_camp
-            ? "Attended camp"
-            : c.isNotAttending
-              ? "Not attending"
-              : "",
+          // A camp other than the summer camp is named first
+          // ("Spring Break Camp · Attended camp") so the two camps'
+          // sign-ups read apart in the list.
+          detail: [
+            campOf(c) !== SUMMER_CAMP ? campLabel(campOf(c)) : "",
+            c.attended_camp
+              ? "Attended camp"
+              : c.isNotAttending
+                ? "Not attending"
+                : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
           opt_in: true,
           grade_raw: (c.last_grade_completed ?? "").trim(),
           lead_status: leadStatus(c.status),

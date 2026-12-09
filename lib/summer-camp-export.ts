@@ -1,13 +1,14 @@
+import { SUMMER_CAMP, campLabel, campOf, campSlug } from "./camps";
 import type { XanoSummerCampInquiry } from "./xano";
 
 /**
- * Build and download an .xlsx of summer-camp registrations. Browser-
+ * Build and download an .xlsx of camp registrations. Browser-
  * only — `exceljs` is dynamically imported so its weight only ships
  * when admin actually exports (same pattern as `enrolled-export.ts`).
  * Exports every field on the record, both attending and not-attending
  * rows, with an Attending column so staff can filter in Excel. The
- * Summer Camp page passes one camp year's rows and that year, which
- * goes in the file name.
+ * Camps page passes one camp's rows for one year, plus that year and
+ * camp, which go in the file and sheet names.
  */
 
 const COLUMNS: Array<{
@@ -16,6 +17,7 @@ const COLUMNS: Array<{
 }> = [
   { label: "Student First Name", value: (r) => r.student_first_name ?? "" },
   { label: "Student Last Name", value: (r) => r.student_last_name ?? "" },
+  { label: "Camp", value: (r) => campLabel(campOf(r)) },
   {
     label: "Camp Year",
     value: (r) => (r.camp_year ? String(r.camp_year) : ""),
@@ -80,12 +82,13 @@ const COLUMNS: Array<{
 
 export async function exportSummerCampXlsx(
   rows: XanoSummerCampInquiry[],
-  campYear?: number
+  campYear?: number,
+  camp: string = SUMMER_CAMP
 ): Promise<void> {
   const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "SailFuture Apply";
-  const sheet = workbook.addWorksheet("Summer Camp");
+  const sheet = workbook.addWorksheet(campLabel(camp));
 
   sheet.columns = COLUMNS.map((c) => ({
     header: c.label,
@@ -119,7 +122,7 @@ export async function exportSummerCampXlsx(
   const anchor = document.createElement("a");
   anchor.href = url;
   const yearPart = campYear ? `${campYear}-` : "";
-  anchor.download = `summer-camp-${yearPart}registrations-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  anchor.download = `${campSlug(camp)}-${yearPart}registrations-${new Date().toISOString().slice(0, 10)}.xlsx`;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();

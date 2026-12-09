@@ -29,14 +29,17 @@ import { Button } from "@/components/ui/button";
 import { adminFetcher } from "@/lib/admin-fetcher";
 import { formatUSPhone, digitsOnly } from "@/lib/phone";
 import { exportSummerCampXlsx } from "@/lib/summer-camp-export";
+import { SUMMER_CAMP, campLabel, campOf } from "@/lib/camps";
 import { cn } from "@/lib/utils";
 
 /**
  * Row shape of `/api/admin/summer-camp` — mirrors
- * `registration_summer_camp` in Xano. `student_name` / `parent_name`
- * are computed at parse time so the DataTable's sort/search hit flat
+ * `registration_summer_camp` in Xano, the one table every camp's
+ * registrations are saved to. `student_name` / `parent_name` are
+ * computed at parse time so the DataTable's sort/search hit flat
  * strings. `isNotAttending` is the archive flag that splits the two
- * sections; `camp_year` files each row under its summer.
+ * sections; `camp` and `camp_year` file each row under its camp
+ * (Summer Camp, Spring Break Camp) and that camp's year.
  */
 
 /** Which summer's camp a registration is for: `camp_year`, a plain
@@ -64,6 +67,9 @@ interface SummerCampRow {
   /** Which summer's camp this registration is for (2027 = the July
    *  2027 camp); null/undefined = not recorded. */
   camp_year?: number | null;
+  /** Which camp: blank = the summer camp, "spring-break" = Spring
+   *  Break Camp (see `lib/camps.ts`). */
+  camp?: string | null;
   /** Admin's 1–5 conversion stars; 0/undefined = unrated. */
   interest_level?: number | null;
   /** Admin's "we've reached out" flag. */
@@ -125,8 +131,10 @@ export default function SummerCampPage() {
     adminFetcher
   );
   const [active, setActive] = useState<SummerCampRow | null>(null);
-  // The camp year on screen; null = the upcoming camp.
-  const [pickedYear, setPickedYear] = useState<number | null>(null);
+  // The camp and year on screen; null = the upcoming summer camp.
+  const [picked, setPicked] = useState<{ camp: string; year: number } | null>(
+    null
+  );
   // Per-row pending state for the attendance toggle so the button
   // spins while the PATCH is in flight.
   const [savingId, setSavingId] = useState<number | null>(null);
@@ -148,28 +156,50 @@ export default function SummerCampPage() {
     [data]
   );
 
-  // Registrations are filed by camp year: the page shows one summer's
-  // roster at a time, opening on the upcoming camp. The picker lists
-  // every year with registrations, plus the upcoming one even while it
-  // has none, plus "No Year" if any row is missing its year.
+  // Registrations are filed by camp and camp year: the page shows
+  // one camp's roster at a time (the 2027 Summer Camp, the 2027 Spring
+  // Break Camp), opening on the upcoming summer camp. The picker lists
+  // every camp and year with registrations, plus the upcoming summer
+  // camp even while it has none, plus "No Year" if any row is missing
+  // its year.
   const upcomingYear = upcomingCampYear();
-  const selectedYear = pickedYear ?? upcomingYear;
-  const yearCounts = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const r of rows) {
-      const y = campYearOf(r);
-      counts.set(y, (counts.get(y) ?? 0) + 1);
-    }
-    return counts;
-  }, [rows]);
+  const selectedCamp = picked?.camp ?? SUMMER_CAMP;
+  const selectedYear = picked?.year ?? upcomingYear;
+  const selectedLabel = campLabel(selectedCamp);
+  const sessions = useMemo(() => {
+    const counts = new Map<string, { camp: string; year: number; count: number }>();
+    const add = (camp: string, year: number, n: number) => {
+      const key = `${camp}:${year}`;
+      const entry = counts.get(key) ?? { camp, year, count: 0 };
+      entry.count += n;
+      counts.set(key, entry);
+    };
+    add(SUMMER_CAMP, upcomingYear, 0);
+    // The roster on screen stays in the picker even once it is empty
+    // (its last row moved to another year).
+    add(selectedCamp, selectedYear, 0);
+    for (const r of rows) add(campOf(r), campYearOf(r), 1);
+    // Newest year first (rows with no year last); within a year the
+    // summer camp, then the others by name.
+    return [...counts.values()].sort(
+      (a, b) =>
+        (b.year || -1) - (a.year || -1) ||
+        Number(b.camp === SUMMER_CAMP) - Number(a.camp === SUMMER_CAMP) ||
+        a.camp.localeCompare(b.camp)
+    );
+  }, [rows, upcomingYear, selectedCamp, selectedYear]);
+  // The years a registration can be moved to (the Camp Year column).
   const campYears = useMemo(() => {
     const years = new Set<number>([upcomingYear]);
-    for (const y of yearCounts.keys()) if (y > 0) years.add(y);
+    for (const s of sessions) if (s.year > 0) years.add(s.year);
     return [...years].sort((a, b) => b - a);
-  }, [yearCounts, upcomingYear]);
+  }, [sessions, upcomingYear]);
   const yearRows = useMemo(
-    () => rows.filter((r) => campYearOf(r) === selectedYear),
-    [rows, selectedYear]
+    () =>
+      rows.filter(
+        (r) => campOf(r) === selectedCamp && campYearOf(r) === selectedYear
+      ),
+    [rows, selectedCamp, selectedYear]
   );
 
   const groups = useMemo(() => {
@@ -337,9 +367,13 @@ export default function SummerCampPage() {
     if (exporting || yearRows.length === 0) return;
     setExporting(true);
     try {
-      await exportSummerCampXlsx(yearRows, selectedYear || undefined);
+      await exportSummerCampXlsx(
+        yearRows,
+        selectedYear || undefined,
+        selectedCamp
+      );
     } catch (err) {
-      console.error("Failed to export summer camp roster:", err);
+      console.error("Failed to export camp roster:", err);
       toast.error("Couldn't export the roster.");
     } finally {
       setExporting(false);
@@ -630,10 +664,10 @@ export default function SummerCampPage() {
     <div className="p-6 space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Summer Camp</h1>
+          <h1 className="text-2xl font-bold">Camps</h1>
           <p className="text-sm text-muted-foreground">
-            Summer camp registrations, filed by the summer of the camp.
-            Pick a camp year to see its roster. Click a row to see the
+            Summer Camp and Spring Break Camp registrations, filed by camp
+            and year. Pick a camp to see its roster. Click a row to see the
             full student detail — health notes, transportation, and parent
             contact. Use ✕ to mark a student not attending (undo from the
             archived section).
@@ -641,26 +675,33 @@ export default function SummerCampPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Select
-            value={String(selectedYear)}
-            onValueChange={(v) => setPickedYear(Number(v))}
+            value={`${selectedCamp}:${selectedYear}`}
+            onValueChange={(v) => {
+              const at = v.lastIndexOf(":");
+              setPicked({
+                camp: v.slice(0, at),
+                year: Number(v.slice(at + 1)),
+              });
+            }}
           >
             <SelectTrigger
-              className="w-[170px] bg-white"
-              aria-label="Camp year"
+              className="w-[260px] bg-white"
+              aria-label="Camp and year"
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {campYears.map((y) => (
-                <SelectItem key={y} value={String(y)}>
-                  {y} Camp ({yearCounts.get(y) ?? 0})
+              {sessions.map((s) => (
+                <SelectItem
+                  key={`${s.camp}:${s.year}`}
+                  value={`${s.camp}:${s.year}`}
+                >
+                  {s.year
+                    ? `${s.year} ${campLabel(s.camp)}`
+                    : `${campLabel(s.camp)}, No Year`}{" "}
+                  ({s.count})
                 </SelectItem>
               ))}
-              {(yearCounts.get(0) ?? 0) > 0 ? (
-                <SelectItem value="0">
-                  No Year ({yearCounts.get(0)})
-                </SelectItem>
-              ) : null}
             </SelectContent>
           </Select>
           <Button
@@ -682,7 +723,7 @@ export default function SummerCampPage() {
 
       {error ? (
         <div className="rounded-lg border border-border bg-muted/30 p-4 text-sm text-muted-foreground">
-          Failed to load summer camp registrations:{" "}
+          Failed to load camp registrations:{" "}
           {error instanceof Error ? error.message : "unknown error"}
         </div>
       ) : null}
@@ -690,7 +731,7 @@ export default function SummerCampPage() {
       {!isLoading && !error && yearRows.length === 0 ? (
         <div className="rounded-lg border border-border bg-white p-4 text-sm text-muted-foreground">
           {selectedYear
-            ? `No registrations for the ${selectedYear} camp yet.`
+            ? `No registrations for the ${selectedYear} ${selectedLabel} yet.`
             : "Every registration has a camp year."}
         </div>
       ) : null}
@@ -729,6 +770,11 @@ export default function SummerCampPage() {
         headerBadges={
           active ? (
             <>
+              {campOf(active) !== SUMMER_CAMP ? (
+                <Badge variant="secondary" className="font-medium">
+                  {campLabel(campOf(active))}
+                </Badge>
+              ) : null}
               {active.isNotAttending ? (
                 <Badge variant="secondary" className="font-normal">
                   Not attending
@@ -750,6 +796,7 @@ export default function SummerCampPage() {
         extraFields={
           active
             ? [
+                { label: "Camp", value: campLabel(campOf(active)) },
                 {
                   label: "Camp year",
                   value: campYearOf(active) ? String(campYearOf(active)) : "",

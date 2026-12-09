@@ -1866,6 +1866,12 @@ export interface XanoSummerCampInquiry {
    *  backfilled with 2026. The Summer Camp page files its roster by
    *  this year. Nullable: undefined/null = not recorded. */
   camp_year?: number | null;
+  /** WHICH camp this registration is for. The table began as the
+   *  summer camp's, so blank/undefined = the summer camp; the website's
+   *  Spring Break Camp form files its rows as "spring-break". Read it
+   *  through `campOf()` in `lib/camps.ts`. The Camps page files its
+   *  roster by this and `camp_year`. */
+  camp?: string | null;
   /** Older hand-set "camp attended" record, as an FK to
    *  `registration_school_years` (0 = not recorded; a summer-2026 camp
    *  reads as "2025-2026"). Superseded on the Summer Camp page by

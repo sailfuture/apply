@@ -77,7 +77,9 @@ const NAV_ITEMS: NavItem[] = [
       { title: "Follow-ups", href: "/admin/follow-ups" },
       { title: "Campus Tours", href: "/admin/campus-tours" },
       { title: "Inquiries", href: "/admin/inquiries" },
-      { title: "Summer Camp", href: "/admin/summer-camp" },
+      // Every camp's roster (Summer Camp, Spring Break Camp), one
+      // camp and year at a time.
+      { title: "Camps", href: "/admin/summer-camp" },
       { title: "Liability Waiver", href: "/admin/campus-visits" },
       { title: "Visit Form", href: "/admin/tasco-summer-visits" },
     ],
