@@ -14,6 +14,7 @@ import {
   findFamilyParent,
   getContactRecipient,
   getFamilyAltRecipients,
+  getFamilyStudentPhones,
   messageContactRef as messageContact,
   normPhone,
   phoneFromAdhocId,
@@ -191,8 +192,15 @@ async function handleGET(req: NextRequest) {
                 .flat()
                 .sort((a, b) => a.started_at - b.started_at || a.id - b.id)
             );
-    const [messages, recipient, altRecipients, calls, lineId, closedMap] =
-      await Promise.all([
+    const [
+      messages,
+      recipient,
+      altRecipients,
+      calls,
+      lineId,
+      closedMap,
+      studentPhones,
+    ] = await Promise.all([
         messagesPromise,
         getContactRecipient(contact.type, contact.id),
         // The family's other parents' phones — where a failed text can be
@@ -210,6 +218,11 @@ async function handleGET(req: NextRequest) {
               .catch(() => null)
           : Promise.resolve(null),
         readClosedConversations(),
+        // Students' own numbers — bus texts go to them too, and a
+        // student's reply threads here; the thread names them.
+        contact.type === "family"
+          ? getFamilyStudentPhones(contact.id)
+          : Promise.resolve([]),
       ]);
     const quoConversationUrl = threadQuoUrl(messages, calls, lineId);
     // Same rule as the inbox feed: closed while the close stamp is
@@ -224,6 +237,7 @@ async function handleGET(req: NextRequest) {
       messages,
       recipient,
       altRecipients,
+      studentPhones,
       calls,
       quoConversationUrl,
       closedAt,

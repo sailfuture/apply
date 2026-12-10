@@ -5,6 +5,7 @@ import {
   type XanoInquiry,
   type XanoParent,
   type XanoSmsMessage,
+  type XanoStudent,
   type XanoSummerCampInquiry,
   type XanoTascoSummerVisit,
   type XanoWebsiteLiabilityWaiver,
@@ -211,6 +212,40 @@ export async function getFamilyAltRecipients(
   }
 }
 
+export interface FamilyStudentPhone {
+  studentId: number;
+  name: string;
+  /** Bare stored phone (10-digit) for display. */
+  phone: string;
+  e164: string;
+}
+
+/** The family's students with their own textable number — so a thread
+ *  can say a text went to (or came from) the student rather than a
+ *  parent. Archived students are left out. */
+export async function getFamilyStudentPhones(
+  familyId: number
+): Promise<FamilyStudentPhone[]> {
+  try {
+    const students = await xano.students.getByFamilyId(familyId);
+    const out: FamilyStudentPhone[] = [];
+    for (const st of students) {
+      if (st.isArchived === true) continue;
+      const e164 = toE164(st.student_phone ?? null);
+      if (!e164) continue;
+      out.push({
+        studentId: st.id,
+        name: `${st.first_name ?? ""} ${st.last_name ?? ""}`.trim(),
+        phone: st.student_phone ?? "",
+        e164,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 /** The family's parent row with this id, or null when it isn't linked
  *  to the family — the guard for a send aimed at a specific parent. */
 export async function findFamilyParent(
@@ -222,6 +257,21 @@ export async function findFamilyParent(
 }
 
 /* ───────────────────────── Contact directory ───────────────────────── */
+
+function studentContact(family: XanoFamily, student: XanoStudent): SmsContact {
+  return {
+    type: "family",
+    id: family.id,
+    name: family.family_name || `Family #${family.id}`,
+    personName:
+      `${student.first_name ?? ""} ${student.last_name ?? ""}`.trim(),
+    studentNames: null,
+    phone: student.student_phone ?? "",
+    e164: toE164(student.student_phone ?? null),
+    optedOut: false,
+    parentId: null,
+  };
+}
 
 function familyContact(family: XanoFamily, parent: XanoParent): SmsContact {
   return {
@@ -338,17 +388,21 @@ function visitContact(row: XanoWebsiteLiabilityWaiver): SmsContact {
 }
 
 /**
- * Phone → contact directory across all five record types. Six table
- * scans total (families, parents, camp, inquiries, visit waivers,
- * TASCO sign-ups), then first-wins insertion in priority order so
- * `family > camp > inquiry > visit > tasco` on collisions. Numbers
+ * Phone → contact directory across all five record types. Seven table
+ * scans total (families, parents, students, camp, inquiries, visit
+ * waivers, TASCO sign-ups), then first-wins insertion in priority order
+ * so `family > camp > inquiry > visit > tasco` on collisions. A
+ * student's own number maps to their family (after the parents, so a
+ * shared number stays the parent's), which threads a student's reply
+ * onto the family conversation. Numbers
  * that don't normalize to 10 digits are skipped.
  */
 export async function buildSmsDirectory(): Promise<Map<string, SmsContact>> {
-  const [families, parents, campRows, inquiries, waivers, tascoRows] =
+  const [families, parents, students, campRows, inquiries, waivers, tascoRows] =
     await Promise.all([
       xano.families.getAll().catch(() => [] as XanoFamily[]),
       xano.parents.getAll().catch(() => [] as XanoParent[]),
+      xano.students.getAll().catch(() => [] as XanoStudent[]),
       xano.summerCamp.getAll().catch(() => [] as XanoSummerCampInquiry[]),
       xano.inquiries.getAll().catch(() => [] as XanoInquiry[]),
       xano.websiteWaivers
@@ -371,6 +425,16 @@ export async function buildSmsDirectory(): Promise<Map<string, SmsContact>> {
       if (!parent) continue;
       add(normPhone(parent.phone), familyContact(family, parent));
     }
+  }
+  // A student's own phone (bus texts go to it) threads onto their
+  // family, after the parents so a shared number stays the parent's.
+  // No parent row: a STOP from a student never opts the parent out.
+  const familyById = new Map(families.map((f) => [f.id, f]));
+  for (const student of students) {
+    if (student.isArchived === true) continue;
+    const family = familyById.get(Number(student.registration_families_id));
+    if (!family) continue;
+    add(normPhone(student.student_phone), studentContact(family, student));
   }
   for (const row of campRows) {
     add(normPhone(row.primary_phone), campContact(row));

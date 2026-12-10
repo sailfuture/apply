@@ -60,9 +60,21 @@ export interface AltMessageRecipient extends MessageRecipient {
   relationship: string;
 }
 
+/** A student on the family with their own number — kept in sync with
+ *  `FamilyStudentPhone` in `lib/sms/contacts.ts`. */
+export interface StudentPhone {
+  studentId: number;
+  name: string;
+  phone: string;
+  e164: string;
+}
+
 export interface MessagesResponse {
   messages: XanoSmsMessage[];
   recipient: MessageRecipient | null;
+  /** Family threads: students with their own number. A text to or
+   *  from one of these numbers is the student's, not a parent's. */
+  studentPhones?: StudentPhone[];
   /** Family threads: the other parents a failed text can be resent
    *  to. Empty for every other contact type. */
   altRecipients?: AltMessageRecipient[];
@@ -186,6 +198,7 @@ export function FamilyMessageThread({
   const quoConversationUrl = data?.quoConversationUrl ?? null;
   const recipient = data?.recipient ?? null;
   const altRecipients = useMemo(() => data?.altRecipients ?? [], [data]);
+  const studentPhones = useMemo(() => data?.studentPhones ?? [], [data]);
 
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
@@ -348,6 +361,18 @@ export function FamilyMessageThread({
     return altRecipients.find((r) => r.e164 === phone) ?? null;
   }
 
+  /** The student on the far end of a text — an outbound group text
+   *  carries the student id, a reply matches on the student's number.
+   *  A parent's number always wins (a shared phone is the parent's). */
+  function studentFor(m: XanoSmsMessage): StudentPhone | null {
+    if (!studentPhones.length) return null;
+    const outbound = m.direction === "outbound";
+    const phone = toE164(outbound ? m.to_number : m.from_number);
+    if (!phone || phone === recipient?.e164) return null;
+    if (altRecipients.some((r) => r.e164 === phone)) return null;
+    return studentPhones.find((st) => st.e164 === phone) ?? null;
+  }
+
   const items = useMemo(
     () => buildThreadItems(messages, calls),
     [messages, calls]
@@ -401,6 +426,7 @@ export function FamilyMessageThread({
                           recipientName={recipient?.name}
                           primary={recipient}
                           sentToAlt={altFor(item.msg)}
+                          student={studentFor(item.msg)}
                           altRecipients={altRecipients}
                           onRetry={(text, parentId) =>
                             void retrySend(text, parentId)
@@ -550,6 +576,7 @@ function MessageRow({
   primary = null,
   sentToAlt = null,
   altRecipients = [],
+  student = null,
   onRetry,
   retrying,
 }: {
@@ -567,6 +594,9 @@ function MessageRow({
   /** The family's other parents — the "Send to another number" picker
    *  on a failed text. */
   altRecipients?: AltMessageRecipient[];
+  /** Set when this text went to (or a reply came from) a student's own
+   *  phone. Such a text has no Retry: the resend paths go to parents. */
+  student?: StudentPhone | null;
   /** Re-send this message's text: no `parentId` = the account holder,
    *  a `parentId` = that parent on the family. */
   onRetry?: (body: string, parentId?: number | null) => void;
@@ -580,7 +610,9 @@ function MessageRow({
   );
   const sender = outbound
     ? msg.author_name || (automated ? "SailFuture (automated)" : "SailFuture")
-    : sentToAlt?.name || recipientName || "Family";
+    : student
+      ? `${student.name || "Student"} (student)`
+      : sentToAlt?.name || recipientName || "Family";
   const statusText = outbound ? (STATUS_LABEL[msg.status] ?? msg.status) : null;
   const failed = outbound && isFailedStatus(msg.status);
   const error = failed ? describeSmsError(msg.error_code) : null;
@@ -637,6 +669,11 @@ function MessageRow({
         <MessageMedia message={msg} align={align} />
         <MessageFooter title={new Date(msg.created_at).toLocaleString()}>
           {statusText ? <span>{statusText}&nbsp;·&nbsp;</span> : null}
+          {outbound && student ? (
+            <span>
+              To {student.name || "the student"} (student)&nbsp;·&nbsp;
+            </span>
+          ) : null}
           {outbound && sentToAlt ? (
             <span>
               To {sentToAlt.name || "another parent"}&nbsp;·&nbsp;
@@ -659,7 +696,7 @@ function MessageRow({
                 {error?.message ?? "The carrier rejected it."}
               </span>
             </p>
-            {onRetry && (canRetry || resendTargets.length > 0) ? (
+            {onRetry && !student && (canRetry || resendTargets.length > 0) ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                 {/* Retry sends the same words again, to the same number,
                     from whichever number Apply texts from now

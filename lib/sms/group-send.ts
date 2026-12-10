@@ -29,8 +29,20 @@ import {
  * out (`GroupSendError`, status 503).
  */
 
-export const CONTACT_TYPES: SmsContactType[] = [
+/**
+ * Who a group text can name. Everything the inbox threads on, plus
+ * `student`: a student's OWN phone (`registration_students.student_phone`).
+ * A student isn't a thread of their own — the text goes to the
+ * student's number but logs on their FAMILY's thread with the student
+ * id set, so staff see it beside the parent's copy and a reply from
+ * the student lands there too (the SMS directory maps student phones
+ * to their family).
+ */
+export type GroupContactType = SmsContactType | "student";
+
+export const CONTACT_TYPES: GroupContactType[] = [
   "family",
+  "student",
   "inquiry",
   "camp",
   "visit",
@@ -57,7 +69,7 @@ function personalize(body: string, firstName: string): string {
 }
 
 export interface ContactRef {
-  type: SmsContactType;
+  type: GroupContactType;
   id: number;
 }
 
@@ -74,10 +86,10 @@ export function parseContacts(raw: unknown): ContactRef[] | string {
   const contacts: ContactRef[] = [];
   const seen = new Set<string>();
   for (const c of raw) {
-    const type = (c as { type?: unknown })?.type as SmsContactType;
+    const type = (c as { type?: unknown })?.type as GroupContactType;
     const id = Number((c as { id?: unknown })?.id);
     if (!CONTACT_TYPES.includes(type) || !Number.isFinite(id) || id <= 0) {
-      return "Each contact must be { type: family|inquiry|camp|visit|tasco|adhoc, id: number }";
+      return "Each contact must be { type: family|student|inquiry|camp|visit|tasco|adhoc, id: number }";
     }
     const key = `${type}-${id}`;
     if (seen.has(key)) continue; // client double-added — harmless
@@ -120,7 +132,12 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
 
   // ── Resolve reachability for the named contacts (batch reads —
   //    a few table scans max, never N round-trips) ─────────────────
-  const wantFamilies = contacts.some((c) => c.type === "family");
+  const wantStudents = contacts.some((c) => c.type === "student");
+  // Student sends need their family's account holder too: the text
+  // logs on the family's thread, and a family that texted STOP gets
+  // nothing from us, students included.
+  const wantFamilies =
+    wantStudents || contacts.some((c) => c.type === "family");
   const wantInquiries = contacts.some((c) => c.type === "inquiry");
   const wantCamp = contacts.some((c) => c.type === "camp");
   const wantVisits = contacts.some((c) => c.type === "visit");
@@ -128,8 +145,15 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
   // Faculty ride as ad-hoc numbers; the teachers list puts their first
   // name back for `{{first_name}}`.
   const wantFaculty = contacts.some((c) => c.type === "adhoc");
-  const [families, inquiries, campRows, waivers, tascoRows, facultyByPhone] =
-    await Promise.all([
+  const [
+    families,
+    inquiries,
+    campRows,
+    waivers,
+    tascoRows,
+    facultyByPhone,
+    studentRows,
+  ] = await Promise.all([
       wantFamilies
         ? xano.families.getAllDetails().catch(() => [])
         : Promise.resolve([]),
@@ -148,7 +172,11 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       wantFaculty
         ? getFacultyByPhone()
         : Promise.resolve(new Map<string, FacultyMember>()),
+      wantStudents
+        ? xano.students.getAll().catch(() => [])
+        : Promise.resolve([]),
     ]);
+  const studentById = new Map(studentRows.map((s) => [s.id, s]));
   const familyById = new Map(families.map((f) => [f.id, f]));
   const inquiryById = new Map(inquiries.map((i) => [i.id, i]));
   const campById = new Map(campRows.map((c) => [c.id, c]));
@@ -165,6 +193,42 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     hasPhone: boolean;
   }
   const targets: Target[] = contacts.map((ref) => {
+    if (ref.type === "student") {
+      const student = studentById.get(ref.id);
+      const familyId = Number(student?.registration_families_id) || 0;
+      const fam = familyId ? familyById.get(familyId) : undefined;
+      const parent = pickAccountHolderParent(
+        fam?.registration_parents_id ?? []
+      );
+      const e164 =
+        student && student.isArchived !== true
+          ? toE164(student.student_phone ?? null)
+          : null;
+      // Same number as the parent the family copy goes to — one text
+      // there is enough, so the student copy is skipped.
+      const sameAsParent =
+        Boolean(e164) && e164 === toE164(parent?.phone ?? null);
+      const optedOut = Boolean(parent?.sms_opted_out_at);
+      const hasPhone = Boolean(e164) && !sameAsParent;
+      return {
+        ref,
+        send: {
+          // Logs on the family's thread; `studentId` marks it as the
+          // student's copy and `to` pins the student's number.
+          contact: { type: "family", id: familyId },
+          yearId,
+          body: text,
+          parent: parent ?? null,
+          to: e164,
+          studentId: ref.id,
+          author,
+        },
+        firstName: student?.first_name ?? "",
+        sendable: familyId > 0 && hasPhone && !optedOut,
+        optedOut,
+        hasPhone,
+      };
+    }
     if (ref.type === "family") {
       const fam = familyById.get(ref.id);
       const parent = pickAccountHolderParent(
@@ -285,7 +349,12 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
   const alreadySent = new Set<string>();
   for (const m of prior) {
     if (m.template !== template || m.status === "failed") continue;
-    if (m.registration_families_id)
+    // Group texts only carry a student id when they went to that
+    // student's own phone — so it's the student's copy, not the
+    // parent's (both sit on the family's thread).
+    if (m.registration_families_id && m.registration_students_id)
+      alreadySent.add(`student-${m.registration_students_id}`);
+    else if (m.registration_families_id)
       alreadySent.add(`family-${m.registration_families_id}`);
     if (m.registration_inquiry_id)
       alreadySent.add(`inquiry-${m.registration_inquiry_id}`);

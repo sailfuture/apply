@@ -120,6 +120,9 @@ export async function GET(req: NextRequest) {
           `${student.first_name ?? ""} ${student.last_name ?? ""}`.trim() ||
           `Student #${sid}`,
         grade: gradeByStudent.get(sid) ?? "",
+        // The student's own number (staff enter it on the student
+        // row) — bus texts go to it as well as the parent's.
+        student_phone: (student.student_phone ?? "").trim(),
         family_id: fid,
         family_name:
           familyById.get(fid)?.family_name?.trim() || `Family #${fid}`,
@@ -245,6 +248,8 @@ export interface BusStopRider {
   student_id: number;
   student_name: string;
   grade: string;
+  /** The student's own phone (10-digit), "" when none is on file. */
+  student_phone: string;
   family_id: number;
   family_name: string;
   parent_name: string;

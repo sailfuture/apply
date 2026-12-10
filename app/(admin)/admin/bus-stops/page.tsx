@@ -95,6 +95,10 @@ export default function BusStopsPage() {
     }
     return [...byId.entries()].map(([id, name]) => ({ id, name }));
   }, [ridingStops]);
+  const allStudents = useMemo(
+    () => ridingStops.flatMap((s) => studentsOf(s.riders)),
+    [ridingStops]
+  );
 
   // Row click → the family's contact sheet (same one the inbox uses:
   // every parent with tap-to-call/email, plus students).
@@ -106,6 +110,7 @@ export default function BusStopsPage() {
     title: string;
     description: string;
     families: Array<{ id: number; name: string }>;
+    students: ReturnType<typeof studentsOf>;
   } | null>(null);
   // Add/edit stop dialog — `{ stop: null }` = creating a new stop.
   const [stopDialog, setStopDialog] = useState<{
@@ -166,6 +171,7 @@ export default function BusStopsPage() {
                 description:
                   "Every family with a bus rider this year, across all stops.",
                 families: allFamilies,
+                students: allStudents,
               })
             }
           >
@@ -241,6 +247,7 @@ export default function BusStopsPage() {
                     id,
                     name,
                   })),
+                  students: studentsOf(stop.riders),
                 });
               }}
               onOpenFamily={setProfileFamilyId}
@@ -299,6 +306,7 @@ export default function BusStopsPage() {
           title={quickText.title}
           description={quickText.description}
           families={quickText.families}
+          students={quickText.students}
           onClose={() => setQuickText(null)}
         />
       ) : null}
@@ -481,6 +489,11 @@ function StopCard({
                           {r.student_name}
                         </StageNameLink>
                       </span>
+                      {r.student_phone ? (
+                        <span className="block truncate text-xs font-normal text-muted-foreground">
+                          {formatUSPhone(r.student_phone) || r.student_phone}
+                        </span>
+                      ) : null}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {r.grade || "—"}
@@ -521,10 +534,24 @@ function StopCard({
   );
 }
 
+/** Riders as the quick-text dialog's student list (it skips the ones
+ *  with no number, or the parent's number, itself). */
+function studentsOf(riders: BusStopGroup["riders"]) {
+  return riders
+    .filter((r) => r.family_id > 0)
+    .map((r) => ({
+      id: r.student_id,
+      name: r.student_name,
+      familyId: r.family_id,
+      phone: r.student_phone,
+    }));
+}
+
 /* ─────────────────── copy / export helpers ─────────────────── */
 
 const RIDER_HEADERS = [
   "Student",
+  "Student phone",
   "Grade",
   "Family",
   "Parent",
@@ -534,6 +561,7 @@ const RIDER_HEADERS = [
 function riderCells(r: BusStopGroup["riders"][number]): string[] {
   return [
     r.student_name,
+    formatUSPhone(r.student_phone) || r.student_phone,
     r.grade,
     r.family_name,
     r.parent_name,
