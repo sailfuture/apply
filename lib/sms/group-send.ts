@@ -229,6 +229,8 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
         hasPhone,
       };
     }
+    // Every other type threads on itself (students were handled above).
+    const smsRef = { type: ref.type as SmsContactType, id: ref.id };
     if (ref.type === "family") {
       const fam = familyById.get(ref.id);
       const parent = pickAccountHolderParent(
@@ -239,7 +241,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       return {
         ref,
         send: {
-          contact: ref,
+          contact: smsRef,
           yearId,
           body: text,
           // `parent` keeps sendSms's opt-out gate authoritative;
@@ -260,7 +262,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const optedOut = row?.messaging_opt_in === false;
       return {
         ref,
-        send: { contact: ref, yearId, body: text, author },
+        send: { contact: smsRef, yearId, body: text, author },
         firstName: row?.primary_first_name ?? "",
         sendable: Boolean(row) && Boolean(e164) && !optedOut,
         optedOut,
@@ -275,7 +277,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const optedOut = row?.marketing_opt_in !== true;
       return {
         ref,
-        send: { contact: ref, yearId, body: text, author },
+        send: { contact: smsRef, yearId, body: text, author },
         firstName: (row?.parent_name ?? "").trim().split(/\s+/)[0] ?? "",
         sendable: Boolean(row) && Boolean(e164) && !optedOut,
         optedOut,
@@ -287,7 +289,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const e164 = toE164(row?.parent_phone ?? "");
       return {
         ref,
-        send: { contact: ref, yearId, body: text, author },
+        send: { contact: smsRef, yearId, body: text, author },
         // TASCO rows have no parent name — personalization falls
         // back to "there".
         firstName: "",
@@ -301,7 +303,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const e164 = toE164(phone);
       return {
         ref,
-        send: { contact: ref, yearId, body: text, author },
+        send: { contact: smsRef, yearId, body: text, author },
         firstName: facultyByPhone.get(phone)?.greetingName ?? "",
         sendable: Boolean(e164),
         optedOut: false,
@@ -312,7 +314,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     const e164 = toE164(row?.primary_phone ?? "");
     return {
       ref,
-      send: { contact: ref, yearId, body: text, author },
+      send: { contact: smsRef, yearId, body: text, author },
       firstName: row?.primary_parent_first_name ?? "",
       sendable: Boolean(row) && Boolean(e164),
       optedOut: false,
