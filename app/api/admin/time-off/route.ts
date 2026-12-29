@@ -28,8 +28,9 @@ import { xano } from "@/lib/xano";
  *   POST { yearId, teacherId, add: [dates], remove: [dates] } — check
  *        or uncheck days for one Senior Educator. A day can only be
  *        added when it is a takeable break day and the person stays
- *        within that break's budget and the year's allotment; removing is always allowed. Answers
- *        with the year's days off as they now stand.
+ *        within that break's budget and the year's allotment; removing
+ *        is always allowed. Answers with the year's days off as they
+ *        now stand.
  */
 
 export interface AdminTimeOffResponse {

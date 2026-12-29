@@ -38,8 +38,8 @@ export default function AdminTimeOffPage() {
         <h1 className="text-xl font-semibold tracking-tight">Staff Time Off</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Senior Educators get {data?.allotment ?? 35} days off each school
-          year: one week per break and three for summer. AmeriCorps Members keep a flex-time
-          bank.
+          year: one week per break and three for summer. AmeriCorps Members
+          keep a flex-time bank.
           {data?.yearName ? ` Showing ${data.yearName}.` : ""}
         </p>
       </div>
