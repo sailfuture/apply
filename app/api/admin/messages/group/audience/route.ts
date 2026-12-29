@@ -4,6 +4,7 @@ import { xano } from "@/lib/xano";
 import { formatUSPhone, toE164 } from "@/lib/phone";
 import { normPhone, pickAccountHolderParent } from "@/lib/sms/contacts";
 import { computeFamilyStageSets } from "@/lib/sms/stages";
+import { isQuietPastInquiry, tascoAllowsGroupTexts } from "@/lib/sms/audience-rules";
 import { getActiveFaculty } from "@/lib/sms/faculty";
 
 /**
@@ -372,10 +373,9 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // TASCO summer-visit sign-ups — bottom rung. Signing up at the
-    // rec-center table is the consent signal (same implied-consent
-    // stance as camp; carrier-level STOP still applies), so ALL rows
-    // with a phone list, not just marketing opt-ins. No parent name on
+    // TASCO summer-visit sign-ups — every row with a phone lists, but a
+    // group text only reaches parents who ticked "send me updates" on
+    // the visit form (`oneToOneOnly` marks the rest). No parent name on
     // the form — rows read "Parent of <student>".
     for (const t of tascoRows) {
       const key = normPhone(t.parent_phone);
@@ -408,8 +408,53 @@ export async function GET(req: NextRequest) {
         hasPhone: Boolean(e164),
         optedOut: false,
         sendable: Boolean(e164),
+        oneToOneOnly: !tascoAllowsGroupTexts(t),
         outstanding: false,
         rating: Number(t.interest_level) || 0,
+      });
+    }
+
+    // Past inquiries that went quiet — closed as "Stopped responding" or
+    // "Timing", with a yes to texts on file. Listed last, and in the
+    // composer only under their own chip, so "select all" on an ordinary
+    // blast never sweeps them in. A number the list above can already
+    // text is skipped; so is one any other inquiry said no texts to.
+    const claimed = new Set([
+      ...familyPhones,
+      ...contacts
+        .filter((c) => c.sendable && !c.oneToOneOnly)
+        .map((c) => normPhone(c.phone)),
+      ...inquiries
+        .filter((i) => i.messaging_opt_in === false)
+        .map((i) => normPhone(i.primary_phone)),
+    ]);
+    for (const i of [...inquiries].sort((a, b) => b.id - a.id)) {
+      if (!isQuietPastInquiry(i)) continue;
+      const key = normPhone(i.primary_phone);
+      const e164 = toE164(String(i.primary_phone ?? ""));
+      if (key.length !== 10 || !e164 || claimed.has(key)) continue;
+      claimed.add(key);
+      const personName =
+        `${i.primary_first_name ?? ""} ${i.primary_last_name ?? ""}`.trim();
+      const student =
+        `${i.student_first_name ?? ""} ${i.student_last_name ?? ""}`.trim();
+      const grade = parseGrade(i.starting_grade || i.current_grade);
+      contacts.push({
+        key: `inquiry-${i.id}`,
+        type: "inquiry",
+        id: i.id,
+        name: personName || `Inquiry #${i.id}`,
+        personName,
+        stage: "past_inquiry",
+        students:
+          student && grade !== null ? `${student} (${grade}th)` : student,
+        grades: grade !== null ? [grade] : [],
+        phone: formatUSPhone(String(i.primary_phone ?? "")) || "",
+        hasPhone: true,
+        optedOut: false,
+        sendable: true,
+        outstanding: false,
+        rating: Number(i.interest_level) || 0,
       });
     }
 
@@ -452,7 +497,8 @@ export async function GET(req: NextRequest) {
       camp: 4,
       visit: 5,
       tasco: 6,
-      faculty: 7,
+      past_inquiry: 7,
+      faculty: 8,
     };
     contacts.sort(
       (a, b) => rank[a.stage] - rank[b.stage] || a.name.localeCompare(b.name)
@@ -486,6 +532,7 @@ export type GroupStage =
   | "camp"
   | "visit"
   | "tasco"
+  | "past_inquiry"
   | "faculty";
 
 export interface GroupContact {
@@ -522,6 +569,9 @@ export interface GroupContact {
   optedOut: boolean;
   /** Has a number on file and hasn't opted out. */
   sendable: boolean;
+  /** Didn't tick "send me updates" (TASCO form): staff can text them
+   *  one to one, but a group text can't include them. */
+  oneToOneOnly?: boolean;
   /** Families only — open/uncollectible balance for the year. */
   outstanding: boolean;
   /** Lead rows (inquiry / camp / visit / TASCO) — admin's 1–5

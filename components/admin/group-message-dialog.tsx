@@ -61,6 +61,7 @@ import type {
   GroupStage,
 } from "@/app/api/admin/messages/group/audience/route";
 import { APOSTROPHE_VARIANTS } from "@/lib/search-text";
+import type { SmsProvider } from "@/lib/app-settings";
 
 interface SchoolYear {
   id: number;
@@ -107,6 +108,10 @@ const STAGE_BADGE: Record<GroupStage, { label: string; className: string }> = {
     label: "TASCO",
     className: "border-orange-200 bg-orange-50 text-orange-800",
   },
+  past_inquiry: {
+    label: "Past inquiry",
+    className: "border-zinc-300 bg-zinc-50 text-zinc-700",
+  },
 };
 
 /** Section headings for the recipient list — one per contact TYPE, in
@@ -121,6 +126,14 @@ const TYPE_HEADING: Record<GroupContact["type"], string> = {
   adhoc: "Faculty",
 };
 
+/** The numbers a group text can go out from. A big recruitment text
+ *  belongs on the Twilio number: Quo advises against sending identical
+ *  texts to large groups from the Main Line. */
+const SENDERS: Array<{ value: SmsProvider | null; label: string }> = [
+  { value: null, label: "Usual number" },
+  { value: "twilio", label: "Twilio (727) 604-8321" },
+];
+
 const GRADES = [8, 9, 10, 11, 12] as const;
 
 /** Stage filter chips — one per rung of the ladder, so "everyone at
@@ -133,6 +146,7 @@ const STAGE_FILTERS: Array<{ value: GroupStage; label: string }> = [
   { value: "camp", label: "Camp" },
   { value: "visit", label: "Liability Waiver Visit" },
   { value: "tasco", label: "TASCO" },
+  { value: "past_inquiry", label: "Past inquiries" },
   { value: "faculty", label: "Faculty" },
 ];
 
@@ -151,6 +165,7 @@ const STAGE_SEARCH_ALIASES: Record<GroupStage, string[]> = {
   camp: ["camp", "campers", "summer"],
   visit: ["visit", "visits", "visitors", "waiver", "waivers", "liability"],
   tasco: ["tasco", "recreation", "rec center"],
+  past_inquiry: ["past inquiry", "past inquiries"],
   faculty: ["faculty", "teachers", "staff"],
 };
 
@@ -320,7 +335,10 @@ export function GroupMessageDialog({
       adminFetcher
     );
   const contacts = useMemo<GroupContact[]>(() => {
-    const all = audienceData?.contacts ?? [];
+    // A parent who never agreed to updates can't be picked here.
+    const all = (audienceData?.contacts ?? []).map((c) =>
+      c.oneToOneOnly ? { ...c, sendable: false } : c
+    );
     // Scope boundary: enrolled = enrolled families only; recruitment =
     // everyone who ISN'T an enrolled family (leads + families still
     // applying/registering). "all" keeps the original combined view.
@@ -367,6 +385,14 @@ export function GroupMessageDialog({
       if (
         c.stage === "faculty" &&
         !stageFilter.includes("faculty") &&
+        !q
+      ) {
+        return false;
+      }
+      // Same for past inquiries: only under their own chip or a search.
+      if (
+        c.stage === "past_inquiry" &&
+        !stageFilter.includes("past_inquiry") &&
         !q
       ) {
         return false;
@@ -466,6 +492,7 @@ export function GroupMessageDialog({
   // canceled until then).
   const [sendLater, setSendLater] = useState(false);
   const [sendAt, setSendAt] = useState("");
+  const [sendFrom, setSendFrom] = useState<SmsProvider | null>(null);
   const sendAtInstant = sendLater ? sendAtMs(sendAt) : null;
   const scheduleReady =
     !sendLater || (sendAtInstant !== null && sendAtInstant >= Date.now() + 60_000);
@@ -532,6 +559,7 @@ export function GroupMessageDialog({
             body: body.trim(),
             sendAt: new Date(sendAtInstant).toISOString(),
             scope,
+            sendFrom,
           }),
         });
         const d = await res.json().catch(() => null);
@@ -550,6 +578,7 @@ export function GroupMessageDialog({
             contacts: recipients.map(({ type, id }) => ({ type, id })),
             body: body.trim(),
             blastId,
+            sendFrom,
           }),
         });
         const d = await res.json().catch(() => null);
@@ -565,6 +594,7 @@ export function GroupMessageDialog({
       setAdhocNumbers([]);
       setSendLater(false);
       setSendAt("");
+      setSendFrom(null);
       setOpen(false);
       onSent?.();
     } catch (err) {
@@ -852,12 +882,17 @@ export function GroupMessageDialog({
                     // → camp → visits, so this yields one heading per
                     // type (user request).
                     const showTypeHeader =
-                      i === 0 || filtered[i - 1].type !== c.type;
+                      i === 0 ||
+                      filtered[i - 1].type !== c.type ||
+                      (c.stage === "past_inquiry") !==
+                        (filtered[i - 1].stage === "past_inquiry");
                     return (
                       <Fragment key={c.key}>
                         {showTypeHeader ? (
                           <li className="sticky top-0 z-10 border-b bg-muted/70 px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground backdrop-blur">
-                            {TYPE_HEADING[c.type]}
+                            {c.stage === "past_inquiry"
+                              ? "Past inquiries who went quiet"
+                              : TYPE_HEADING[c.type]}
                           </li>
                         ) : null}
                         <li>
@@ -929,7 +964,11 @@ export function GroupMessageDialog({
                           </span>
                           {!c.sendable ? (
                             <span className="shrink-0 self-center text-[10px] text-muted-foreground/60">
-                              {c.optedOut ? "Opted out" : "No number"}
+                              {c.optedOut
+                                ? "Opted out"
+                                : c.oneToOneOnly && c.hasPhone
+                                  ? "Didn’t agree to group texts"
+                                  : "No number"}
                             </span>
                           ) : null}
                         </label>
@@ -1116,6 +1155,33 @@ export function GroupMessageDialog({
               </div>
             </div>
 
+            {/* Which number it goes out from */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                Send from
+              </span>
+              {SENDERS.map((s) => {
+                const on = sendFrom === s.value;
+                return (
+                  <button
+                    key={s.label}
+                    type="button"
+                    aria-pressed={on}
+                    disabled={sending}
+                    onClick={() => setSendFrom(s.value)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors",
+                      on
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border bg-white text-muted-foreground hover:border-foreground/40 hover:text-foreground"
+                    )}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+
             {/* When it goes out — under the message rather than in the
                 footer, same as the event reminder dialog, so the picker
                 has a row of its own and never crowds the buttons. */}
@@ -1190,6 +1256,7 @@ export function GroupMessageDialog({
               {hasNameToken
                 ? ` · ${FIRST_NAME_TOKEN} fills in per recipient`
                 : ""}
+              {sendFrom === "twilio" ? " · from Twilio (727) 604-8321" : ""}
               {sendLater && sendAtInstant !== null
                 ? `. Goes out ${sendAtLabel(sendAtInstant)}; until then it can be changed or canceled under Scheduled texts.`
                 : ". This can’t be unsent."}

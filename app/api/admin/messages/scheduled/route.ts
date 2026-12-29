@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdmin, handleAdminError } from "@/lib/admin-auth";
 import { xano, type XanoScheduledSend } from "@/lib/xano";
+import { parseSender, scopeWithSender } from "@/lib/sms/audience-rules";
 import { mintBlastId, parseSendAt, snapshotContacts } from "@/lib/sms/scheduled";
 
 /**
@@ -10,7 +11,7 @@ import { mintBlastId, parseSendAt, snapshotContacts } from "@/lib/sms/scheduled"
  *   GET  → { sends } — everything pending, plus the last 30 days of
  *          sent / failed / canceled, newest-due first
  *   POST { yearId, contacts: [{ type, id, name }], body, sendAt,
- *          label?, scope?, eventId? } → the new row
+ *          label?, scope?, eventId?, sendFrom? } → the new row
  */
 export const dynamic = "force-dynamic";
 
@@ -77,7 +78,10 @@ export async function POST(req: NextRequest) {
       contacts,
       registration_school_years_id: yearId,
       school_calendar_events_id: Number.isInteger(eventId) && eventId > 0 ? eventId : null,
-      scope: typeof body.scope === "string" ? body.scope.slice(0, 20) : "",
+      scope: scopeWithSender(
+        typeof body.scope === "string" ? body.scope : "",
+        parseSender(body.sendFrom)
+      ),
       blast_id: mintBlastId(),
       claim_token: "",
       created_by_email: admin.email,

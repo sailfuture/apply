@@ -40,6 +40,7 @@ const STAGE_FILTERS: Array<{ value: GroupStage; label: string }> = [
   { value: "camp", label: "Camp" },
   { value: "visit", label: "Liability Waiver Visit" },
   { value: "tasco", label: "TASCO" },
+  { value: "past_inquiry", label: "Past inquiries" },
   { value: "faculty", label: "Faculty" },
 ];
 
@@ -51,6 +52,7 @@ const STAGE_LABEL: Record<GroupStage, string> = {
   camp: "Camp",
   visit: "Liability Waiver Visit",
   tasco: "TASCO",
+  past_inquiry: "Past inquiry",
   faculty: "Faculty",
 };
 
@@ -104,8 +106,8 @@ export function NewMessageDialog({
       // Faculty only list when asked for (chip or a search) — a
       // select-all on a parent blast must never sweep in staff.
       if (
-        c.stage === "faculty" &&
-        !stageFilter.includes("faculty") &&
+        (c.stage === "faculty" || c.stage === "past_inquiry") &&
+        !stageFilter.includes(c.stage) &&
         !q
       ) {
         return false;

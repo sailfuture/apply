@@ -1,5 +1,8 @@
 import { xano } from "@/lib/xano";
 import { sendSms, type SendSmsInput } from "@/lib/sms/send";
+import { tascoAllowsGroupTexts } from "@/lib/sms/audience-rules";
+import type { SmsProvider } from "@/lib/app-settings";
+import { isTwilioConfigured } from "@/lib/twilio";
 import { toE164 } from "@/lib/phone";
 import { getFacultyByPhone, type FacultyMember } from "@/lib/sms/faculty";
 import {
@@ -51,6 +54,9 @@ export const CONTACT_TYPES: GroupContactType[] = [
   // phone; sends log with no contact FK and thread by number.
   "adhoc",
 ];
+/** Records of families who haven't applied. */
+const LEAD_TYPES = new Set<GroupContactType>(["inquiry", "camp", "visit", "tasco"]);
+
 export const BLAST_ID_RE = /^[\w-]{6,64}$/;
 /** Sanity ceiling — one blast is a school's worth of families, not a
  *  marketing list. */
@@ -114,6 +120,8 @@ export interface GroupSendInput {
   body: string;
   blastId: string;
   author: { email: string; name: string };
+  /** The number staff chose to send from; null = the portal's setting. */
+  provider?: SmsProvider | null;
 }
 
 export interface GroupSendResult {
@@ -129,6 +137,12 @@ export interface GroupSendResult {
 export async function sendGroupText(input: GroupSendInput): Promise<GroupSendResult> {
   const { yearId, contacts, author } = input;
   const text = input.body.trim();
+  const provider = input.provider ?? null;
+  // Chosen by hand, so say so up front rather than report every
+  // contact as failed.
+  if (provider === "twilio" && !isTwilioConfigured()) {
+    throw new GroupSendError("The Twilio number isn't set up here, so nothing was sent.", 503);
+  }
 
   // ── Resolve reachability for the named contacts (batch reads —
   //    a few table scans max, never N round-trips) ─────────────────
@@ -191,6 +205,8 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     sendable: boolean;
     optedOut: boolean;
     hasPhone: boolean;
+    /** Lead records only — the number, so repeats collapse. */
+    leadPhone?: string | null;
   }
   const targets: Target[] = contacts.map((ref) => {
     if (ref.type === "student") {
@@ -266,6 +282,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
         firstName: row?.primary_first_name ?? "",
         sendable: Boolean(row) && Boolean(e164) && !optedOut,
         optedOut,
+        leadPhone: e164,
         hasPhone: Boolean(e164),
       };
     }
@@ -281,20 +298,23 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
         firstName: (row?.parent_name ?? "").trim().split(/\s+/)[0] ?? "",
         sendable: Boolean(row) && Boolean(e164) && !optedOut,
         optedOut,
+        leadPhone: e164,
         hasPhone: Boolean(e164),
       };
     }
     if (ref.type === "tasco") {
       const row = tascoById.get(ref.id);
       const e164 = toE164(row?.parent_phone ?? "");
+      const optedOut = !row || !tascoAllowsGroupTexts(row);
       return {
         ref,
         send: { contact: smsRef, yearId, body: text, author },
         // TASCO rows have no parent name — personalization falls
         // back to "there".
         firstName: "",
-        sendable: Boolean(row) && Boolean(e164),
-        optedOut: false,
+        sendable: Boolean(row) && Boolean(e164) && !optedOut,
+        optedOut,
+        leadPhone: e164,
         hasPhone: Boolean(e164),
       };
     }
@@ -318,6 +338,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       firstName: row?.primary_parent_first_name ?? "",
       sendable: Boolean(row) && Boolean(e164),
       optedOut: false,
+      leadPhone: e164,
       hasPhone: Boolean(e164),
     };
   });
@@ -349,8 +370,10 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     );
   }
   const alreadySent = new Set<string>();
+  const alreadySentPhones = new Set<string>();
   for (const m of prior) {
     if (m.template !== template || m.status === "failed") continue;
+    alreadySentPhones.add(normPhone(m.to_number));
     // Group texts only carry a student id when they went to that
     // student's own phone — so it's the student's copy, not the
     // parent's (both sit on the family's thread).
@@ -380,9 +403,19 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     }
   }
 
-  const toSend = targets.filter(
-    (t) => t.sendable && !alreadySent.has(`${t.ref.type}-${t.ref.id}`)
-  );
+  // One parent can sit behind several lead records (two students on the
+  // TASCO list, a repeat inquiry) — a lead's number gets this text once.
+  const leadPhones = new Set(alreadySentPhones);
+  const toSend = targets.filter((t) => {
+    if (!t.sendable || alreadySent.has(`${t.ref.type}-${t.ref.id}`)) {
+      return false;
+    }
+    if (!LEAD_TYPES.has(t.ref.type)) return true;
+    const phone = normPhone(t.leadPhone);
+    if (leadPhones.has(phone)) return false;
+    leadPhones.add(phone);
+    return true;
+  });
 
   // Bounded concurrency — fast enough for a few hundred contacts
   // without hammering the carrier gateway, which queues on its side.
@@ -395,6 +428,7 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       batch.map((t) =>
         sendSms({
           ...t.send,
+          provider,
           template,
           body: personalize(text, t.firstName),
         }).catch(() => ({ ok: false as const }))

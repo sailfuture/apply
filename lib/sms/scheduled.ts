@@ -6,6 +6,7 @@ import {
   sendGroupText,
   type ContactRef,
 } from "@/lib/sms/group-send";
+import { senderFromScope } from "@/lib/sms/audience-rules";
 import type { SmsContactType } from "@/lib/sms/contacts";
 
 /**
@@ -121,6 +122,7 @@ export async function runScheduledSend(
       body: claimed.body,
       blastId: claimed.blast_id,
       author: { email: claimed.created_by_email, name: claimed.created_by_name },
+      provider: senderFromScope(claimed.scope),
     });
     const reached = result.sent + result.alreadySent;
     const outcome =

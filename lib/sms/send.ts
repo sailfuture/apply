@@ -5,7 +5,7 @@ import {
   isTwilioConfigured,
 } from "@/lib/twilio";
 import { toE164 } from "@/lib/phone";
-import { currentSmsProvider } from "@/lib/app-settings";
+import { currentSmsProvider, type SmsProvider } from "@/lib/app-settings";
 import { isQuoConfigured, quoUserIdByEmail, sendQuoText } from "@/lib/quo";
 import { MAIN_LINE } from "@/lib/school-phones";
 import {
@@ -83,6 +83,9 @@ export interface SendSmsInput {
    * Contacts with a thread only (not ad-hoc numbers).
    */
   claim?: boolean;
+  /** Which number this one text goes out from, overriding the portal's
+   *  switch. Group texts only — staff pick it in the composer. */
+  provider?: SmsProvider | null;
 }
 
 export interface SendSmsResult {
@@ -166,8 +169,9 @@ export async function sendSms(input: SendSmsInput): Promise<SendSmsResult> {
 
   // Which number this goes out from. Quo = the office Main Line;
   // Twilio = (727) 604-8321. Every surface routes through here, so the
-  // switch (Follow-ups -> Phone system) moves them all at once.
-  const provider = await currentSmsProvider();
+  // switch (Follow-ups -> Phone system) moves them all at once — except a group text
+  // staff chose a number for.
+  const provider = input.provider ?? (await currentSmsProvider());
   if (provider === "quo") {
     if (!isQuoConfigured()) return { ok: false, skipped: "not_configured" };
     return sendViaQuo({

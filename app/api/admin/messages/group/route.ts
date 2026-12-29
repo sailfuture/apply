@@ -6,13 +6,14 @@ import {
   parseContacts,
   sendGroupText,
 } from "@/lib/sms/group-send";
+import { parseSender } from "@/lib/sms/audience-rules";
 
 /**
  * Group SMS blast to an EXPLICIT recipient list, sent now. The compose
  * dialog builds the audience itself (search + multi-select over
  * `/api/admin/messages/group/audience`) and posts exactly who to text:
  *
- *   POST { yearId, contacts: [{ type, id }, …], body, blastId }
+ *   POST { yearId, contacts: [{ type, id }, …], body, blastId, sendFrom? }
  *
  * Reachability, personalization and the blast-id resume live in
  * `sendGroupText` (lib/sms/group-send.ts), shared with the scheduled
@@ -54,6 +55,7 @@ export async function POST(req: NextRequest) {
       body: text,
       blastId,
       author: { email: admin.email, name: admin.name },
+      provider: parseSender(body.sendFrom),
     });
     return NextResponse.json(result);
   } catch (err) {
