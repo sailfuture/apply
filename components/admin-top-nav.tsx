@@ -115,6 +115,8 @@ const NAV_ITEMS: NavItem[] = [
   {
     title: "Operations",
     children: [
+      // The AmeriCorps Members' flex-time bank.
+      { title: "AmeriCorps Flex Time", href: "/admin/flex-time" },
       { title: "Bus Stops", href: "/admin/bus-stops" },
       { title: "Calendar", href: "/admin/school-calendar" },
       // The staff master list every staff app reads: roles, app
@@ -122,9 +124,8 @@ const NAV_ITEMS: NavItem[] = [
       { title: "Faculty & Staff", href: "/admin/faculty" },
       { title: "Laptops", href: "/admin/laptops" },
       { title: "School Years", href: "/admin/school-years" },
-      // Senior Educators' break-week days off and the AmeriCorps
-      // Members' flex-time bank.
-      { title: "Staff Time Off", href: "/admin/time-off" },
+      // Senior Educators' break-week days off.
+      { title: "Senior Teacher Days Off", href: "/admin/time-off" },
       { title: "Store", href: "/admin/store" },
     ],
   },

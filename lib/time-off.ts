@@ -1,8 +1,8 @@
 /**
- * Staff time off — the rules behind Operations → Staff Time Off. Pure
- * date math and types: imported by the page and by the routes, which
- * run the same functions so the server refuses exactly what the page
- * greys out.
+ * Staff time off — the rules behind Operations → Senior Teacher Days
+ * Off and Operations → AmeriCorps Flex Time. Pure date math and types:
+ * imported by the pages and by the routes, which run the same functions
+ * so the server refuses exactly what the page greys out.
  *
  * Two programs, decided by a person's POSITION (lib/faculty-apps.ts):
  *
@@ -10,11 +10,12 @@
  *   year, and may only take them on break days: weekdays the school
  *   calendar marks as Break (the breaks between terms and Thanksgiving
  *   week), plus the summer weeks between the last day of this year and
- *   the first day of the next. The days are budgeted per break: one
- *   week for each break and three for the summer (`poolUsage`).
- *   Thanksgiving days come out of the winter break's week. A holiday inside a break is already a
- *   day off for everyone, so it is shown but can't be taken and never
- *   uses up a day.
+ *   the first day of the next. The days are budgeted per break, and
+ *   breaks are grouped by term: one week for each term's break and
+ *   three for the summer (`breakUsage`). Thanksgiving falls in Term 2,
+ *   so it shares a week with the winter break. A holiday inside a break
+ *   is already a day off for everyone, so it is shown but can't be
+ *   taken and never uses up a day.
  *
  *   AMERICORPS members keep a flex-time bank: hours earned by working
  *   beyond their schedule (an evening or weekend event) and hours used
@@ -27,8 +28,8 @@
 /** Days a Senior Educator may take off in one school year (7 weeks). */
 export const TIME_OFF_ALLOTMENT_DAYS = 35;
 
-/** How those 35 days are budgeted: one week per break, three weeks for
- *  the summer. Unused days don't move to another break. */
+/** How those 35 days are budgeted: one week per term's break, three weeks
+ *  for the summer. Unused days don't move to another break. */
 export const BREAK_LIMIT_DAYS = 5;
 export const SUMMER_LIMIT_DAYS = 15;
 
@@ -202,20 +203,24 @@ export interface BreakWeek {
   days: Array<BreakDay | null>;
 }
 
+/** One unbroken run of break days, e.g. Thanksgiving week. */
+export interface BreakRun {
+  /** The run's first date. */
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  weeks: BreakWeek[];
+}
+
+/** The breaks of one term, which share one budget. Term 2 holds both
+ *  Thanksgiving and the winter break. Summer is a block of its own. */
 export interface BreakBlock {
   /** Stable within a year: the block's first date. */
   key: string;
   label: string;
   kind: "break" | "summer";
-  start: string;
-  end: string;
-  weeks: BreakWeek[];
-  /** Days that can actually be taken (holidays excluded). */
-  available: number;
-  /** The budget this block's days come out of: the key of the block
-   *  that owns it. Its own key, except Thanksgiving, which shares the
-   *  winter break's week. */
-  pool: string;
+  runs: BreakRun[];
 }
 
 export interface BreakInput {
@@ -227,11 +232,16 @@ export interface BreakInput {
   nextYearStart: string | null;
   /** The year's `school_calendar` rows. */
   days: Array<{ date: string; type: string; holiday?: boolean | null }>;
-  /** The year's terms: the fallback when the year has no day rows. */
-  terms: Array<{ start_date: string | null; end_date: string | null }>;
+  /** The year's terms. They group the breaks, and stand in for the day
+   *  rows when the year has none. */
+  terms: Array<{
+    term_name?: string | null;
+    start_date: string | null;
+    end_date: string | null;
+  }>;
 }
 
-function blockLabel(start: string, kind: BreakBlock["kind"]): string {
+function runLabel(start: string, kind: BreakBlock["kind"]): string {
   if (kind === "summer") return "Summer Break";
   const month = Number(start.split("-")[1]) - 1;
   if (month === 11) return "Winter Break";
@@ -239,25 +249,25 @@ function blockLabel(start: string, kind: BreakBlock["kind"]): string {
   return `${MONTHS[month]} Break`;
 }
 
-function toBlocks(
+function toRuns(
   byDate: Map<string, BreakDay>,
   kind: BreakBlock["kind"]
-): BreakBlock[] {
+): BreakRun[] {
   const dates = [...byDate.keys()].sort();
-  const runs: string[][] = [];
+  const spans: string[][] = [];
   for (const date of dates) {
-    const run = runs[runs.length - 1];
+    const span = spans[spans.length - 1];
     // Friday → Monday is a 3-day step; anything longer is a new break.
-    if (run && toUtc(date) - toUtc(run[run.length - 1]) <= 3 * DAY_MS) {
-      run.push(date);
+    if (span && toUtc(date) - toUtc(span[span.length - 1]) <= 3 * DAY_MS) {
+      span.push(date);
     } else {
-      runs.push([date]);
+      spans.push([date]);
     }
   }
-  const blocks: BreakBlock[] = [];
-  for (const run of runs) {
+  const runs: BreakRun[] = [];
+  for (const span of spans) {
     const weeks: BreakWeek[] = [];
-    for (const date of run) {
+    for (const date of span) {
       const monday = mondayOf(date);
       let week = weeks[weeks.length - 1];
       if (!week || week.monday !== monday) {
@@ -272,16 +282,46 @@ function toBlocks(
     const usable = weeks.filter((w) => w.days.some((d) => d && !d.holiday));
     if (usable.length === 0) continue;
     const shown = usable.flatMap((w) => w.days).filter((d) => d !== null);
-    blocks.push({
+    runs.push({
       key: shown[0].date,
-      label: blockLabel(shown[0].date, kind),
-      kind,
+      label: runLabel(shown[0].date, kind),
       start: shown[0].date,
       end: shown[shown.length - 1].date,
       weeks: usable,
-      available: shown.filter((d) => !d.holiday).length,
-      pool: shown[0].date,
     });
+  }
+  return runs;
+}
+
+/** Breaks grouped by the term they fall in or follow: the latest term
+ *  that started before the break. A break with no such term (the year's
+ *  terms have no dates yet) stands alone under its own name. */
+function groupByTerm(
+  runs: BreakRun[],
+  terms: BreakInput["terms"]
+): BreakBlock[] {
+  const started = terms
+    .filter((t): t is (typeof terms)[number] & { start_date: string } =>
+      isIsoDate(t.start_date)
+    )
+    .sort((a, b) => a.start_date.localeCompare(b.start_date));
+  const blocks: BreakBlock[] = [];
+  let lastTerm = -1;
+  for (const run of runs) {
+    const term = started.filter((t) => t.start_date <= run.start).length - 1;
+    const open = blocks[blocks.length - 1];
+    if (open && term >= 0 && term === lastTerm) {
+      open.runs.push(run);
+    } else {
+      const name = started[term]?.term_name?.trim() || `Term ${term + 1}`;
+      blocks.push({
+        key: run.key,
+        label: term >= 0 ? `${name} Break` : run.label,
+        kind: "break",
+        runs: [run],
+      });
+    }
+    lastTerm = term;
   }
   return blocks;
 }
@@ -339,79 +379,64 @@ export function buildBreakBlocks(input: BreakInput): BreakBlock[] {
     }
   }
 
-  const breaks = toBlocks(breakDays, "break");
-  breaks.forEach((block, i) => {
-    const next = breaks[i + 1];
-    if (isThanksgiving(block) && next) block.pool = next.pool;
-  });
-  return [...breaks, ...toBlocks(summerDays, "summer")];
+  const summer = toRuns(summerDays, "summer");
+  return [
+    ...groupByTerm(toRuns(breakDays, "break"), input.terms),
+    ...(summer.length > 0
+      ? [
+          {
+            key: summer[0].key,
+            label: "Summer Break",
+            kind: "summer" as const,
+            runs: summer,
+          },
+        ]
+      : []),
+  ];
 }
 
-/** November's break: a few days mid-term, not a break of its own. */
-function isThanksgiving(block: BreakBlock): boolean {
-  return block.kind === "break" && block.start.split("-")[1] === "11";
+/** The dates in one block that can be taken (holidays excluded). */
+function blockDates(block: BreakBlock): string[] {
+  return block.runs
+    .flatMap((run) => run.weeks)
+    .flatMap((week) => week.days)
+    .flatMap((day) => (day && !day.holiday ? [day.date] : []));
 }
 
-export interface PoolUsage {
-  /** The break that owns the budget, e.g. "Winter Break". */
-  label: string;
+export interface BreakUsage {
   limit: number;
   taken: number;
   /** Negative when more days are taken than the budget allows. */
   left: number;
 }
 
-/** Days taken and left in each break's budget, by `BreakBlock.pool`. */
-export function poolUsage(
-  blocks: BreakBlock[],
-  taken: Set<string>
-): Map<string, PoolUsage> {
-  const out = new Map<string, PoolUsage>();
-  for (const block of blocks) {
-    if (block.key !== block.pool) continue;
-    const limit = block.kind === "summer" ? SUMMER_LIMIT_DAYS : BREAK_LIMIT_DAYS;
-    out.set(block.pool, { label: block.label, limit, taken: 0, left: limit });
-  }
-  for (const block of blocks) {
-    const usage = out.get(block.pool);
-    if (!usage) continue;
-    for (const week of block.weeks) {
-      for (const day of week.days) {
-        if (day && !day.holiday && taken.has(day.date)) usage.taken += 1;
-      }
-    }
-    usage.left = usage.limit - usage.taken;
-  }
-  return out;
+/** Days taken and left in one block's budget. */
+export function breakUsage(block: BreakBlock, taken: Set<string>): BreakUsage {
+  const limit = block.kind === "summer" ? SUMMER_LIMIT_DAYS : BREAK_LIMIT_DAYS;
+  const used = blockDates(block).filter((date) => taken.has(date)).length;
+  return { limit, taken: used, left: limit - used };
 }
 
 /** Why adding `add` to `taken` would break a budget, or null when it
  *  fits. Only the breaks being added to are checked, so a break that is
  *  already over never blocks a day in another one. */
-export function poolLimitError(
+export function breakLimitError(
   blocks: BreakBlock[],
   taken: Set<string>,
   add: string[]
 ): string | null {
-  const before = poolUsage(blocks, taken);
-  const after = poolUsage(blocks, new Set([...taken, ...add]));
-  for (const [pool, usage] of after) {
-    if (usage.left >= 0 || usage.taken === before.get(pool)?.taken) continue;
-    const left = Math.max(before.get(pool)?.left ?? 0, 0);
-    return `${usage.label} allows ${usage.limit} days, and ${left} ${left === 1 ? "is" : "are"} left.`;
+  const next = new Set([...taken, ...add]);
+  for (const block of blocks) {
+    const before = breakUsage(block, taken);
+    const after = breakUsage(block, next);
+    if (after.left >= 0 || after.taken === before.taken) continue;
+    const left = Math.max(before.left, 0);
+    return `${block.label} allows ${after.limit} days, and ${left} ${left === 1 ? "is" : "are"} left.`;
   }
   return null;
 }
 
 /** Every date in the blocks that can be taken. */
 export function takeableDates(blocks: BreakBlock[]): Set<string> {
-  const out = new Set<string>();
-  for (const block of blocks) {
-    for (const week of block.weeks) {
-      for (const day of week.days) {
-        if (day && !day.holiday) out.add(day.date);
-      }
-    }
-  }
-  return out;
+  return new Set(blocks.flatMap(blockDates));
 }

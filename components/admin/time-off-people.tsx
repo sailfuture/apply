@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import type { TimeOffPerson } from "@/lib/time-off-data";
 
 /**
- * The people column on Staff Time Off: one row per person with their
+ * The people column on both time off pages: one row per person with their
  * running total on the right. Picking a row shows that person's
  * calendar (or hours bank) beside it.
  */

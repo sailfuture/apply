@@ -8,9 +8,11 @@
  *
  *   Admin             — the admin tier in every staff app.
  *   Senior Educator   — gets the yearly allotment of break-week days
- *                       off (Operations → Staff Time Off).
+ *                       off (Operations → Senior Teacher Days
+ *                       Off).
  *   Educator          — a teacher.
- *   AmeriCorps Member — gets a flex-time hours bank on the same page.
+ *   AmeriCorps Member — gets a flex-time hours bank (Operations →
+ *                       AmeriCorps Flex Time).
  *   Work Based Learning — the work-based learning team (added
  *                       2026-12-02); no time off of its own.
  *   Staff             — everyone else.

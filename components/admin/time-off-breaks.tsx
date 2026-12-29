@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,11 +9,11 @@ import {
   TimeOffStat,
 } from "@/components/admin/time-off-people";
 import {
-  poolUsage,
+  breakUsage,
   shortDay,
   type BreakBlock,
+  type BreakRun,
   type BreakWeek,
-  type PoolUsage,
 } from "@/lib/time-off";
 import { formatDateUs } from "@/lib/us-date";
 import { cn } from "@/lib/utils";
@@ -25,8 +25,8 @@ import type {
 /**
  * Senior Educators' break-week time off: pick a person, then check the
  * days they are taking. Only break days are on the calendar, laid out
- * one Monday–Friday row per break week. Each break has its own budget
- * (a week per break, three for summer), shown on its card.
+ * one Monday–Friday row per break week. Each card is one term's breaks,
+ * which share a budget: a week per term, three for summer.
  *
  * A click saves straight away. The day shows a spinner until the
  * server's answer is on screen, and saves run one at a time so two
@@ -116,7 +116,6 @@ export function TimeOffBreaksPanel({
 
   const taken = takenBy.get(selected.id) ?? new Set<string>();
   const left = allotment - taken.size;
-  const usage = poolUsage(blocks, taken);
 
   return (
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
@@ -161,7 +160,6 @@ export function TimeOffBreaksPanel({
               key={block.key}
               block={block}
               taken={taken}
-              usage={usage.get(block.pool)}
               yearLeft={left}
               selectedId={selected.id}
               offOn={offOn}
@@ -181,10 +179,13 @@ export function TimeOffBreaksPanel({
   );
 }
 
+function runDates(run: BreakRun): string {
+  return `${formatDateUs(run.start)} – ${formatDateUs(run.end)}`;
+}
+
 function BreakBlockCard({
   block,
   taken,
-  usage,
   yearLeft,
   selectedId,
   offOn,
@@ -193,41 +194,37 @@ function BreakBlockCard({
 }: {
   block: BreakBlock;
   taken: Set<string>;
-  /** The budget this break's days come out of. */
-  usage: PoolUsage | undefined;
   yearLeft: number;
   selectedId: string;
   offOn: Map<string, Array<{ id: string; name: string }>>;
   isPending: (date: string) => boolean;
   onChange: (add: string[], remove: string[]) => void;
 }) {
-  const breakLeft = usage?.left ?? yearLeft;
-  const left = Math.min(breakLeft, yearLeft);
+  const usage = breakUsage(block, taken);
+  const left = Math.min(usage.left, yearLeft);
   const cappedReason =
-    usage && breakLeft <= yearLeft
-      ? `All ${usage.limit} ${usage.label} days are taken.`
+    usage.left <= yearLeft
+      ? `All ${usage.limit} ${block.label} days are taken.`
       : "All of the year's days are taken.";
-  const shared = usage && block.key !== block.pool ? `${usage.label}: ` : "";
 
   return (
     <section className="overflow-hidden rounded-lg border bg-white">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-4 py-3">
         <h3 className="text-sm font-semibold">{block.label}</h3>
-        <p className="text-sm text-muted-foreground">
-          {formatDateUs(block.start)} – {formatDateUs(block.end)}
-        </p>
-        {usage ? (
-          <p
-            className={cn(
-              "ml-auto text-sm tabular-nums",
-              breakLeft < 0 ? "text-red-700" : "text-muted-foreground"
-            )}
-          >
-            {shared}
-            {usage.taken} of {usage.limit} days taken,{" "}
-            {breakLeft < 0 ? `${-breakLeft} over` : `${breakLeft} left`}
+        {block.runs.length === 1 ? (
+          <p className="text-sm text-muted-foreground">
+            {runDates(block.runs[0])}
           </p>
         ) : null}
+        <p
+          className={cn(
+            "ml-auto text-sm tabular-nums",
+            usage.left < 0 ? "text-red-700" : "text-muted-foreground"
+          )}
+        >
+          {usage.taken} of {usage.limit} days taken,{" "}
+          {usage.left < 0 ? `${-usage.left} over` : `${usage.left} left`}
+        </p>
       </header>
       <div className="grid grid-cols-[repeat(5,minmax(0,1fr))_6.5rem] gap-2 p-4">
         {WEEKDAYS.map((d) => (
@@ -240,18 +237,28 @@ function BreakBlockCard({
           </div>
         ))}
         <div aria-hidden />
-        {block.weeks.map((week) => (
-          <WeekRow
-            key={week.monday}
-            week={week}
-            taken={taken}
-            left={left}
-            cappedReason={cappedReason}
-            selectedId={selectedId}
-            offOn={offOn}
-            isPending={isPending}
-            onChange={onChange}
-          />
+        {block.runs.map((run) => (
+          <Fragment key={run.key}>
+            {block.runs.length > 1 ? (
+              <p className="col-span-full pt-1 text-sm">
+                <span className="font-medium">{run.label}</span>{" "}
+                <span className="text-muted-foreground">{runDates(run)}</span>
+              </p>
+            ) : null}
+            {run.weeks.map((week) => (
+              <WeekRow
+                key={week.monday}
+                week={week}
+                taken={taken}
+                left={left}
+                cappedReason={cappedReason}
+                selectedId={selectedId}
+                offOn={offOn}
+                isPending={isPending}
+                onChange={onChange}
+              />
+            ))}
+          </Fragment>
         ))}
       </div>
     </section>

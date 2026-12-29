@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { handleAdminError, requireAdmin } from "@/lib/admin-auth";
 import { roleHasTimeOff } from "@/lib/faculty-apps";
 import {
+  breakLimitError,
   isIsoDate,
-  poolLimitError,
   takeableDates,
   TIME_OFF_ALLOTMENT_DAYS,
   type BreakBlock,
@@ -23,7 +23,7 @@ import { xano } from "@/lib/xano";
  *
  *   GET  ?yearId=Y — the year's break days, the Senior Educators with
  *        the days each has taken, and the AmeriCorps Members with
- *        their flex-time entries. One payload for the whole page.
+ *        their flex-time entries. One payload for both pages.
  *
  *   POST { yearId, teacherId, add: [dates], remove: [dates] } — check
  *        or uncheck days for one Senior Educator. A day can only be
@@ -148,7 +148,7 @@ export async function POST(req: NextRequest) {
         );
       }
       const kept = new Set([...taken].filter((d) => !remove.includes(d)));
-      const overBreak = poolLimitError(year.blocks, kept, toAdd);
+      const overBreak = breakLimitError(year.blocks, kept, toAdd);
       if (overBreak) return bad(overBreak, 409);
     }
 

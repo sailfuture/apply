@@ -720,9 +720,9 @@ function FacultyForm({
               htmlFor="faculty-role"
               hint={
                 roleHasTimeOff(draft.role)
-                  ? "Gets break-week days off, tracked on Staff Time Off."
+                  ? "Gets break-week days off, tracked on Senior Teacher Days Off."
                   : roleHasFlexTime(draft.role)
-                    ? "Gets a flex-time bank, tracked on Staff Time Off."
+                    ? "Gets a flex-time bank, tracked on AmeriCorps Flex Time."
                     : undefined
               }
             >
