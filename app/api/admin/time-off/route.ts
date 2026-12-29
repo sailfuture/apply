@@ -3,6 +3,7 @@ import { handleAdminError, requireAdmin } from "@/lib/admin-auth";
 import { roleHasTimeOff } from "@/lib/faculty-apps";
 import {
   isIsoDate,
+  poolLimitError,
   takeableDates,
   TIME_OFF_ALLOTMENT_DAYS,
   type BreakBlock,
@@ -27,7 +28,7 @@ import { xano } from "@/lib/xano";
  *   POST { yearId, teacherId, add: [dates], remove: [dates] } — check
  *        or uncheck days for one Senior Educator. A day can only be
  *        added when it is a takeable break day and the person stays
- *        within the allotment; removing is always allowed. Answers
+ *        within that break's budget and the year's allotment; removing is always allowed. Answers
  *        with the year's days off as they now stand.
  */
 
@@ -145,6 +146,9 @@ export async function POST(req: NextRequest) {
           409
         );
       }
+      const kept = new Set([...taken].filter((d) => !remove.includes(d)));
+      const overBreak = poolLimitError(year.blocks, kept, toAdd);
+      if (overBreak) return bad(overBreak, 409);
     }
 
     // Removes first, so swapping days at the cap can't trip on itself.

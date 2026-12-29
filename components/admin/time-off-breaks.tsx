@@ -8,7 +8,13 @@ import {
   TimeOffPeopleList,
   TimeOffStat,
 } from "@/components/admin/time-off-people";
-import { shortDay, type BreakBlock, type BreakWeek } from "@/lib/time-off";
+import {
+  poolUsage,
+  shortDay,
+  type BreakBlock,
+  type BreakWeek,
+  type PoolUsage,
+} from "@/lib/time-off";
 import { formatDateUs } from "@/lib/us-date";
 import { cn } from "@/lib/utils";
 import type {
@@ -19,7 +25,8 @@ import type {
 /**
  * Senior Educators' break-week time off: pick a person, then check the
  * days they are taking. Only break days are on the calendar, laid out
- * one Monday–Friday row per break week.
+ * one Monday–Friday row per break week. Each break has its own budget
+ * (a week per break, three for summer), shown on its card.
  *
  * A click saves straight away. The day shows a spinner until the
  * server's answer is on screen, and saves run one at a time so two
@@ -109,6 +116,7 @@ export function TimeOffBreaksPanel({
 
   const taken = takenBy.get(selected.id) ?? new Set<string>();
   const left = allotment - taken.size;
+  const usage = poolUsage(blocks, taken);
 
   return (
     <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
@@ -153,8 +161,8 @@ export function TimeOffBreaksPanel({
               key={block.key}
               block={block}
               taken={taken}
-              left={left}
-              allotment={allotment}
+              usage={usage.get(block.pool)}
+              yearLeft={left}
               selectedId={selected.id}
               offOn={offOn}
               isPending={(date) => pending.has(pendingKey(selected.id, date))}
@@ -176,8 +184,8 @@ export function TimeOffBreaksPanel({
 function BreakBlockCard({
   block,
   taken,
-  left,
-  allotment,
+  usage,
+  yearLeft,
   selectedId,
   offOn,
   isPending,
@@ -185,16 +193,21 @@ function BreakBlockCard({
 }: {
   block: BreakBlock;
   taken: Set<string>;
-  left: number;
-  allotment: number;
+  /** The budget this break's days come out of. */
+  usage: PoolUsage | undefined;
+  yearLeft: number;
   selectedId: string;
   offOn: Map<string, Array<{ id: string; name: string }>>;
   isPending: (date: string) => boolean;
   onChange: (add: string[], remove: string[]) => void;
 }) {
-  const takenHere = block.weeks
-    .flatMap((w) => w.days)
-    .filter((d) => d && !d.holiday && taken.has(d.date)).length;
+  const breakLeft = usage?.left ?? yearLeft;
+  const left = Math.min(breakLeft, yearLeft);
+  const cappedReason =
+    usage && breakLeft <= yearLeft
+      ? `All ${usage.limit} ${usage.label} days are taken.`
+      : "All of the year's days are taken.";
+  const shared = usage && block.key !== block.pool ? `${usage.label}: ` : "";
 
   return (
     <section className="overflow-hidden rounded-lg border bg-white">
@@ -203,9 +216,18 @@ function BreakBlockCard({
         <p className="text-sm text-muted-foreground">
           {formatDateUs(block.start)} – {formatDateUs(block.end)}
         </p>
-        <p className="ml-auto text-sm tabular-nums text-muted-foreground">
-          {takenHere} of {block.available} days taken
-        </p>
+        {usage ? (
+          <p
+            className={cn(
+              "ml-auto text-sm tabular-nums",
+              breakLeft < 0 ? "text-red-700" : "text-muted-foreground"
+            )}
+          >
+            {shared}
+            {usage.taken} of {usage.limit} days taken,{" "}
+            {breakLeft < 0 ? `${-breakLeft} over` : `${breakLeft} left`}
+          </p>
+        ) : null}
       </header>
       <div className="grid grid-cols-[repeat(5,minmax(0,1fr))_6.5rem] gap-2 p-4">
         {WEEKDAYS.map((d) => (
@@ -224,7 +246,7 @@ function BreakBlockCard({
             week={week}
             taken={taken}
             left={left}
-            allotment={allotment}
+            cappedReason={cappedReason}
             selectedId={selectedId}
             offOn={offOn}
             isPending={isPending}
@@ -240,7 +262,7 @@ function WeekRow({
   week,
   taken,
   left,
-  allotment,
+  cappedReason,
   selectedId,
   offOn,
   isPending,
@@ -248,8 +270,9 @@ function WeekRow({
 }: {
   week: BreakWeek;
   taken: Set<string>;
+  /** Days still free in this break. */
   left: number;
-  allotment: number;
+  cappedReason: string;
   selectedId: string;
   offOn: Map<string, Array<{ id: string; name: string }>>;
   isPending: (date: string) => boolean;
@@ -300,9 +323,7 @@ function WeekRow({
             aria-pressed={isTaken}
             aria-label={`${WEEKDAYS[i]} ${shortDay(day.date)}${isTaken ? ", taken off" : ""}`}
             disabled={saving || capped}
-            title={
-              capped ? `All ${allotment} days are taken.` : undefined
-            }
+            title={capped ? cappedReason : undefined}
             onClick={() =>
               isTaken ? onChange([], [day.date]) : onChange([day.date], [])
             }

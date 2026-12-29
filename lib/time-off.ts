@@ -10,7 +10,9 @@
  *   year, and may only take them on break days: weekdays the school
  *   calendar marks as Break (the breaks between terms and Thanksgiving
  *   week), plus the summer weeks between the last day of this year and
- *   the first day of the next. A holiday inside a break is already a
+ *   the first day of the next. The days are budgeted per break: one
+ *   week for each break and three for the summer (`poolUsage`).
+ *   Thanksgiving days come out of the winter break's week. A holiday inside a break is already a
  *   day off for everyone, so it is shown but can't be taken and never
  *   uses up a day.
  *
@@ -24,6 +26,11 @@
 
 /** Days a Senior Educator may take off in one school year (7 weeks). */
 export const TIME_OFF_ALLOTMENT_DAYS = 35;
+
+/** How those 35 days are budgeted: one week per break, three weeks for
+ *  the summer. Unused days don't move to another break. */
+export const BREAK_LIMIT_DAYS = 5;
+export const SUMMER_LIMIT_DAYS = 15;
 
 // ── Rows as Xano stores them ─────────────────────────────────────────
 
@@ -205,6 +212,10 @@ export interface BreakBlock {
   weeks: BreakWeek[];
   /** Days that can actually be taken (holidays excluded). */
   available: number;
+  /** The budget this block's days come out of: the key of the block
+   *  that owns it. Its own key, except Thanksgiving, which shares the
+   *  winter break's week. */
+  pool: string;
 }
 
 export interface BreakInput {
@@ -269,6 +280,7 @@ function toBlocks(
       end: shown[shown.length - 1].date,
       weeks: usable,
       available: shown.filter((d) => !d.holiday).length,
+      pool: shown[0].date,
     });
   }
   return blocks;
@@ -327,7 +339,68 @@ export function buildBreakBlocks(input: BreakInput): BreakBlock[] {
     }
   }
 
-  return [...toBlocks(breakDays, "break"), ...toBlocks(summerDays, "summer")];
+  const breaks = toBlocks(breakDays, "break");
+  breaks.forEach((block, i) => {
+    const next = breaks[i + 1];
+    if (isThanksgiving(block) && next) block.pool = next.pool;
+  });
+  return [...breaks, ...toBlocks(summerDays, "summer")];
+}
+
+/** November's break: a few days mid-term, not a break of its own. */
+function isThanksgiving(block: BreakBlock): boolean {
+  return block.kind === "break" && block.start.split("-")[1] === "11";
+}
+
+export interface PoolUsage {
+  /** The break that owns the budget, e.g. "Winter Break". */
+  label: string;
+  limit: number;
+  taken: number;
+  /** Negative when more days are taken than the budget allows. */
+  left: number;
+}
+
+/** Days taken and left in each break's budget, by `BreakBlock.pool`. */
+export function poolUsage(
+  blocks: BreakBlock[],
+  taken: Set<string>
+): Map<string, PoolUsage> {
+  const out = new Map<string, PoolUsage>();
+  for (const block of blocks) {
+    if (block.key !== block.pool) continue;
+    const limit = block.kind === "summer" ? SUMMER_LIMIT_DAYS : BREAK_LIMIT_DAYS;
+    out.set(block.pool, { label: block.label, limit, taken: 0, left: limit });
+  }
+  for (const block of blocks) {
+    const usage = out.get(block.pool);
+    if (!usage) continue;
+    for (const week of block.weeks) {
+      for (const day of week.days) {
+        if (day && !day.holiday && taken.has(day.date)) usage.taken += 1;
+      }
+    }
+    usage.left = usage.limit - usage.taken;
+  }
+  return out;
+}
+
+/** Why adding `add` to `taken` would break a budget, or null when it
+ *  fits. Only the breaks being added to are checked, so a break that is
+ *  already over never blocks a day in another one. */
+export function poolLimitError(
+  blocks: BreakBlock[],
+  taken: Set<string>,
+  add: string[]
+): string | null {
+  const before = poolUsage(blocks, taken);
+  const after = poolUsage(blocks, new Set([...taken, ...add]));
+  for (const [pool, usage] of after) {
+    if (usage.left >= 0 || usage.taken === before.get(pool)?.taken) continue;
+    const left = Math.max(before.get(pool)?.left ?? 0, 0);
+    return `${usage.label} allows ${usage.limit} days, and ${left} ${left === 1 ? "is" : "are"} left.`;
+  }
+  return null;
 }
 
 /** Every date in the blocks that can be taken. */
