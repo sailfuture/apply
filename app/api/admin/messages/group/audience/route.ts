@@ -5,6 +5,7 @@ import { formatUSPhone, toE164 } from "@/lib/phone";
 import { normPhone, pickAccountHolderParent } from "@/lib/sms/contacts";
 import { computeFamilyStageSets } from "@/lib/sms/stages";
 import { isQuietPastInquiry, tascoAllowsGroupTexts } from "@/lib/sms/audience-rules";
+import { buildKnownFamilies, isKnownFamilyLead } from "@/lib/sms/known-families";
 import { getActiveFaculty } from "@/lib/sms/faculty";
 
 /**
@@ -69,10 +70,15 @@ export async function GET(req: NextRequest) {
       xano.paymentTransactions.getAllByYear(yearId).catch(() => []),
       xano.studentRegistration.getByYear(yearId).catch(() => []),
     ]);
-    const [waivers, tascoRows] = await Promise.all([
+    const [waivers, tascoRows, allFap, allSrp] = await Promise.all([
       xano.websiteWaivers.getAll().catch(() => []),
       xano.tascoSummerVisits.getAll().catch(() => []),
+      xano.familyApplicationProgress.getAll().catch(() => []),
+      xano.studentRegistrationProgress.getAll().catch(() => []),
     ]);
+    // Families we already have, in any year. Their old lead records
+    // still list, but a group text can't pick them (`knownFamily`).
+    const known = buildKnownFamilies({ families, fap: allFap, srp: allSrp });
 
     // ── Family stage sets — shared bucketing (also powers the inbox
     //    stage filter) so the two surfaces can't disagree. ──
@@ -282,6 +288,10 @@ export async function GET(req: NextRequest) {
         // Admin's interest stars — shown on lead rows in the group
         // composer so warm leads stand out, and filterable there.
         rating: Number(i.interest_level) || 0,
+        knownFamily: isKnownFamilyLead(
+          { ...i, phone: i.primary_phone, email: i.primary_email },
+          known
+        ),
       });
     }
 
@@ -327,6 +337,10 @@ export async function GET(req: NextRequest) {
         sendable: Boolean(e164),
         outstanding: false,
         rating: Number(c.interest_level) || 0,
+        knownFamily: isKnownFamilyLead(
+          { ...c, phone: c.primary_phone, email: c.primary_email },
+          known
+        ),
       });
     }
 
@@ -370,6 +384,10 @@ export async function GET(req: NextRequest) {
         sendable: Boolean(e164),
         outstanding: false,
         rating: Number(w.interest_level) || 0,
+        knownFamily: isKnownFamilyLead(
+          { ...w, phone: w.parent_phone, email: w.parent_email },
+          known
+        ),
       });
     }
 
@@ -411,6 +429,10 @@ export async function GET(req: NextRequest) {
         oneToOneOnly: !tascoAllowsGroupTexts(t),
         outstanding: false,
         rating: Number(t.interest_level) || 0,
+        knownFamily: isKnownFamilyLead(
+          { ...t, phone: t.parent_phone, email: t.parent_email },
+          known
+        ),
       });
     }
 
@@ -430,6 +452,8 @@ export async function GET(req: NextRequest) {
     ]);
     for (const i of [...inquiries].sort((a, b) => b.id - a.id)) {
       if (!isQuietPastInquiry(i)) continue;
+      const lead = { ...i, phone: i.primary_phone, email: i.primary_email };
+      if (isKnownFamilyLead(lead, known)) continue;
       const key = normPhone(i.primary_phone);
       const e164 = toE164(String(i.primary_phone ?? ""));
       if (key.length !== 10 || !e164 || claimed.has(key)) continue;
@@ -572,6 +596,9 @@ export interface GroupContact {
   /** Didn't tick "send me updates" (TASCO form): staff can text them
    *  one to one, but a group text can't include them. */
   oneToOneOnly?: boolean;
+  /** Lead rows: this parent is already enrolled, applied (any year) or
+   *  withdrawn, so a group text can't include the old lead record. */
+  knownFamily?: boolean;
   /** Families only — open/uncollectible balance for the year. */
   outstanding: boolean;
   /** Lead rows (inquiry / camp / visit / TASCO) — admin's 1–5

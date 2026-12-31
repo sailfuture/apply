@@ -335,9 +335,10 @@ export function GroupMessageDialog({
       adminFetcher
     );
   const contacts = useMemo<GroupContact[]>(() => {
-    // A parent who never agreed to updates can't be picked here.
+    // A parent who never agreed to updates can't be picked here, nor
+    // an old lead record of a family we already have.
     const all = (audienceData?.contacts ?? []).map((c) =>
-      c.oneToOneOnly ? { ...c, sendable: false } : c
+      c.oneToOneOnly || c.knownFamily ? { ...c, sendable: false } : c
     );
     // Scope boundary: enrolled = enrolled families only; recruitment =
     // everyone who ISN'T an enrolled family (leads + families still
@@ -966,9 +967,11 @@ export function GroupMessageDialog({
                             <span className="shrink-0 self-center text-[10px] text-muted-foreground/60">
                               {c.optedOut
                                 ? "Opted out"
-                                : c.oneToOneOnly && c.hasPhone
-                                  ? "Didn’t agree to group texts"
-                                  : "No number"}
+                                : c.knownFamily && c.hasPhone
+                                  ? "Already applied, enrolled or closed"
+                                  : c.oneToOneOnly && c.hasPhone
+                                    ? "Didn’t agree to group texts"
+                                    : "No number"}
                             </span>
                           ) : null}
                         </label>

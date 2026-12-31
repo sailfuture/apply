@@ -1,6 +1,7 @@
 import { xano } from "@/lib/xano";
 import { sendSms, type SendSmsInput } from "@/lib/sms/send";
 import { tascoAllowsGroupTexts } from "@/lib/sms/audience-rules";
+import { buildKnownFamilies, isKnownFamilyLead, type LeadIdentity } from "@/lib/sms/known-families";
 import type { SmsProvider } from "@/lib/app-settings";
 import { isTwilioConfigured } from "@/lib/twilio";
 import { toE164 } from "@/lib/phone";
@@ -132,6 +133,8 @@ export interface GroupSendResult {
   alreadySent: number;
   skippedOptedOut: number;
   skippedNoPhone: number;
+  /** Old lead records of families already enrolled, applied or gone. */
+  skippedKnownFamily: number;
 }
 
 export async function sendGroupText(input: GroupSendInput): Promise<GroupSendResult> {
@@ -190,6 +193,35 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
         ? xano.students.getAll().catch(() => [])
         : Promise.resolve([]),
     ]);
+  // Old lead records of families we already have never get a group text,
+  // even if an open page or a scheduled send still names them. Fails
+  // closed: without this list there is no telling who they are.
+  let known = { phones: new Set<string>(), emails: new Set<string>() };
+  if (contacts.some((c) => LEAD_TYPES.has(c.type))) {
+    try {
+      const [allFamilies, fap, srp] = await Promise.all([
+        wantFamilies ? families : xano.families.getAllDetails(),
+        xano.familyApplicationProgress.getAll(),
+        xano.studentRegistrationProgress.getAll(),
+      ]);
+      // Never empty in production, so an empty read is a bad read.
+      if (!allFamilies.length || !fap.length || !srp.length) throw new Error("empty read");
+      known = buildKnownFamilies({ families: allFamilies, fap, srp });
+    } catch (err) {
+      console.error("[group-send] couldn't read enrolled families:", err);
+      throw new GroupSendError(
+        "Couldn't check which of these families have already applied or enrolled, " +
+          "so nothing was sent. Try again in a moment.",
+        503
+      );
+    }
+  }
+  const knownLead = (
+    row: Omit<LeadIdentity, "phone" | "email"> | undefined,
+    phone: LeadIdentity["phone"],
+    email: LeadIdentity["email"]
+  ) => Boolean(row) && isKnownFamilyLead({ ...row, phone, email }, known);
+
   const studentById = new Map(studentRows.map((s) => [s.id, s]));
   const familyById = new Map(families.map((f) => [f.id, f]));
   const inquiryById = new Map(inquiries.map((i) => [i.id, i]));
@@ -205,6 +237,8 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     sendable: boolean;
     optedOut: boolean;
     hasPhone: boolean;
+    /** Lead records only: already enrolled, applied or withdrawn. */
+    knownFamily?: boolean;
     /** Lead records only — the number, so repeats collapse. */
     leadPhone?: string | null;
   }
@@ -276,11 +310,13 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const row = inquiryById.get(ref.id);
       const e164 = toE164(String(row?.primary_phone ?? ""));
       const optedOut = row?.messaging_opt_in === false;
+      const knownFamily = knownLead(row, row?.primary_phone, row?.primary_email);
       return {
         ref,
         send: { contact: smsRef, yearId, body: text, author },
         firstName: row?.primary_first_name ?? "",
-        sendable: Boolean(row) && Boolean(e164) && !optedOut,
+        sendable: Boolean(row) && Boolean(e164) && !optedOut && !knownFamily,
+        knownFamily,
         optedOut,
         leadPhone: e164,
         hasPhone: Boolean(e164),
@@ -292,11 +328,13 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       // The public waiver's marketing checkbox is the texting
       // consent — anything else reads as opted out.
       const optedOut = row?.marketing_opt_in !== true;
+      const knownFamily = knownLead(row, row?.parent_phone, row?.parent_email);
       return {
         ref,
         send: { contact: smsRef, yearId, body: text, author },
         firstName: (row?.parent_name ?? "").trim().split(/\s+/)[0] ?? "",
-        sendable: Boolean(row) && Boolean(e164) && !optedOut,
+        sendable: Boolean(row) && Boolean(e164) && !optedOut && !knownFamily,
+        knownFamily,
         optedOut,
         leadPhone: e164,
         hasPhone: Boolean(e164),
@@ -306,13 +344,15 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
       const row = tascoById.get(ref.id);
       const e164 = toE164(row?.parent_phone ?? "");
       const optedOut = !row || !tascoAllowsGroupTexts(row);
+      const knownFamily = knownLead(row, row?.parent_phone, row?.parent_email);
       return {
         ref,
         send: { contact: smsRef, yearId, body: text, author },
         // TASCO rows have no parent name — personalization falls
         // back to "there".
         firstName: "",
-        sendable: Boolean(row) && Boolean(e164) && !optedOut,
+        sendable: Boolean(row) && Boolean(e164) && !optedOut && !knownFamily,
+        knownFamily,
         optedOut,
         leadPhone: e164,
         hasPhone: Boolean(e164),
@@ -332,11 +372,13 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     }
     const row = campById.get(ref.id);
     const e164 = toE164(row?.primary_phone ?? "");
+    const knownFamily = knownLead(row, row?.primary_phone, row?.primary_email);
     return {
       ref,
       send: { contact: smsRef, yearId, body: text, author },
       firstName: row?.primary_parent_first_name ?? "",
-      sendable: Boolean(row) && Boolean(e164),
+      sendable: Boolean(row) && Boolean(e164) && !knownFamily,
+      knownFamily,
       optedOut: false,
       leadPhone: e164,
       hasPhone: Boolean(e164),
@@ -448,5 +490,6 @@ export async function sendGroupText(input: GroupSendInput): Promise<GroupSendRes
     alreadySent: alreadySent.size,
     skippedOptedOut: targets.filter((t) => t.optedOut).length,
     skippedNoPhone: targets.filter((t) => !t.hasPhone).length,
+    skippedKnownFamily: targets.filter((t) => t.knownFamily === true).length,
   };
 }

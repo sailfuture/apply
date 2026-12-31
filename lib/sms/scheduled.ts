@@ -137,7 +137,7 @@ export async function runScheduledSend(
       recipients_count: result.matched,
       sent_count: result.sent,
       failed_count: result.failed,
-      skipped_count: result.skippedOptedOut + result.skippedNoPhone,
+      skipped_count: result.skippedOptedOut + result.skippedNoPhone + result.skippedKnownFamily,
       error:
         outcome === "failed"
           ? result.sendable === 0
