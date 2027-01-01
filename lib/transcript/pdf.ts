@@ -1,19 +1,24 @@
 /**
- * The printed SFA transcript, US Letter, portrait.
+ * The printed SFA transcript, US Letter, portrait. It looks like the portal's
+ * transcript page: white bordered cards on a light background, one card per
+ * school year, one row per course. Then credits and GPA, graduation
+ * requirements, the grading scale, how to read it, and the signature card at
+ * the foot of the last page. Then the earlier schools' scanned transcripts
+ * from the student's profile. Every page, scans included, carries the
+ * school's header and footer; a scan is fitted between them so neither
+ * covers it.
  *
- * Page 1 on: one block per school year, one row per course. Then credits and
- * GPA, graduation requirements, the grading scale, how to read it, and the
- * signature block at the foot of the last page. Then the earlier schools'
- * scanned transcripts from the student's profile. Every page, scans included, carries the school's header
- * and footer; a scan is fitted between them so neither covers it.
+ * The background is a panel inside the margins, not the whole sheet, so an
+ * office printer doesn't leave a white edge around it.
  *
  * Headings and labels are in title case (school style). The only color is
- * the accent blue; everything else is ink and gray, so it photocopies.
+ * the accent blue, on the letter grades.
  *
  * pdf-lib does both the drawing and the joining, so scans keep their quality.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import fontkit from "@pdf-lib/fontkit";
 import {
   concatTransformationMatrix,
   degrees,
@@ -28,7 +33,6 @@ import {
   popGraphicsState,
   pushGraphicsState,
   rgb,
-  StandardFonts,
   type PDFFont,
   type PDFImage,
   type PDFPage,
@@ -61,13 +65,24 @@ export class TranscriptScanError extends Error {}
 
 const W = 612;
 const H = 792;
-const M = 43;
+/** The light panel's edges; the header and footer line up with it. */
+const PANEL = 32;
+const EDGE_R = W - PANEL;
+const PAD = 8;
+/** The cards' edges. */
+const M = PANEL + PAD;
 const RIGHT = W - M;
+const CARD_W = RIGHT - M;
+/** Space inside a card. */
+const IN = 9;
+const GAP = 8;
 /** Kept clear at the bottom: the footer, inside the half inch that some
  *  printers can't reach. */
-const BOTTOM = 56;
-/** Where content starts on page 2 and after, under the short header. */
-const TOP = 78;
+const PANEL_END = H - 50;
+const END = PANEL_END - PAD;
+/** Where the panel starts on page 1, and under the short header. */
+const FIRST = 84;
+const NEXT = 62;
 
 const SCHOOL = {
   name: "SailFuture Academy",
@@ -76,42 +91,58 @@ const SCHOOL = {
   site: "sailfutureacademy.org",
 };
 
-const INK = rgb(0.067, 0.094, 0.153);
-const GRAY = rgb(0.36, 0.39, 0.45);
-const LINE = rgb(0.86, 0.87, 0.89);
-const BLUE = rgb(0.141, 0.341, 0.863);
+// The portal's own colors. Gray is a shade darker than on screen, so small
+// print survives a photocopier.
+const INK = rgb(0.047, 0.039, 0.035);
+const GRAY = rgb(0.42, 0.39, 0.365);
+const LINE = rgb(0.875, 0.87, 0.865);
+const TINT = rgb(0.969, 0.976, 0.984);
+const WHITE = rgb(1, 1, 1);
+const BLUE = rgb(0.082, 0.365, 0.988);
 
-/** The standard PDF fonts only hold Latin characters. */
-const WINANSI =
-  /[\x20-\x7E\xA0-\xFF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/;
-/** Letters that don't come apart into a plain one plus an accent. */
-const PLAIN: Record<string, string> = { Ł: "L", ł: "l", Đ: "D", đ: "d", ı: "i" };
-const safe = (s: string) =>
-  [...s.normalize("NFC")]
+type Weight = "regular" | "medium" | "semibold";
+type Fonts = Record<Weight, PDFFont>;
+
+const fontFile = (file: string) =>
+  readFileSync(join(process.cwd(), "lib/transcript/fonts", file));
+
+async function embedFonts(doc: PDFDocument): Promise<Fonts> {
+  doc.registerFontkit(fontkit);
+  const o = { subset: true };
+  const [regular, medium, semibold] = await Promise.all([
+    doc.embedFont(fontFile("Inter-Regular.ttf"), o),
+    doc.embedFont(fontFile("Inter-Medium.ttf"), o),
+    doc.embedFont(fontFile("Inter-SemiBold.ttf"), o),
+  ]);
+  return { regular, medium, semibold };
+}
+
+const charsets = new WeakMap<PDFFont, Set<number>>();
+/** Text the font can draw: a letter it lacks becomes its plain form. */
+function safe(font: PDFFont, value: string) {
+  let known = charsets.get(font);
+  if (!known) charsets.set(font, (known = new Set(font.getCharacterSet())));
+  const has = (ch: string) => known.has(ch.codePointAt(0)!);
+  return [...value.normalize("NFC")]
     .map((ch) => {
-      if (WINANSI.test(ch)) return ch;
       if (/\s/.test(ch)) return " ";
-      const base = PLAIN[ch] ?? ch.normalize("NFD")[0];
-      return WINANSI.test(base) ? base : "?";
+      if (has(ch)) return ch;
+      const base = ch.normalize("NFD")[0];
+      return has(base) ? base : "?";
     })
     .join("");
-
-/** Width as drawn. pdf-lib measures with kerning but draws without it, which
- *  pushes right-aligned text past the margin. */
-const widths = new WeakMap<PDFFont, Map<string, number>>();
-function widthOf(font: PDFFont, text: string, size: number) {
-  let known = widths.get(font);
-  if (!known) widths.set(font, (known = new Map()));
-  let w = 0;
-  for (const ch of text) {
-    let one = known.get(ch);
-    if (one === undefined) known.set(ch, (one = font.widthOfTextAtSize(ch, 1)));
-    w += one;
-  }
-  return w * size;
 }
 
 type Align = "left" | "center" | "right";
+
+interface TextStyle {
+  size?: number;
+  weight?: Weight;
+  color?: typeof INK;
+  align?: Align;
+  /** Shrinks the text, down to half size, to stay this wide. */
+  max?: number;
+}
 
 class Sheet {
   page!: PDFPage;
@@ -120,43 +151,75 @@ class Sheet {
 
   constructor(
     readonly doc: PDFDocument,
-    readonly regular: PDFFont,
-    readonly bold: PDFFont
-  ) {
-    this.newPage();
-  }
+    readonly fonts: Fonts
+  ) {}
 
   newPage() {
     this.page = this.doc.addPage([W, H]);
-    this.y = TOP;
+  }
+
+  /** A page with the light panel the cards sit on. */
+  cardPage(top = NEXT) {
+    this.newPage();
+    this.box(PANEL, top, EDGE_R - PANEL, PANEL_END - top, 6, TINT, null);
+    this.y = top + PAD;
   }
 
   /** Start a new page when `height` doesn't fit on this one. */
   room(height: number) {
-    if (this.y + height > H - BOTTOM) this.newPage();
+    if (this.y + height > END) this.cardPage();
   }
 
-  text(
-    value: string,
+  box(
     x: number,
     y: number,
-    o: {
-      size?: number;
-      bold?: boolean;
-      color?: typeof INK;
-      align?: Align;
-      /** Shrinks the text, down to half size, to stay this wide. */
-      max?: number;
-    } = {}
+    w: number,
+    h: number,
+    r: number,
+    color: typeof INK,
+    borderColor: typeof INK | null = LINE
   ) {
-    const s = safe(value);
+    // Corner curves as one Bézier each (0.5523 makes a quarter circle).
+    const k = r * (1 - 0.5523);
+    this.page.drawSvgPath(
+      `M${r} 0H${w - r}C${w - k} 0 ${w} ${k} ${w} ${r}V${h - r}` +
+        `C${w} ${h - k} ${w - k} ${h} ${w - r} ${h}H${r}` +
+        `C${k} ${h} 0 ${h - k} 0 ${h - r}V${r}C0 ${k} ${k} 0 ${r} 0Z`,
+      {
+        x,
+        y: H - y,
+        color,
+        ...(borderColor ? { borderColor, borderWidth: 0.75 } : {}),
+      }
+    );
+  }
+
+  /** A white card with its title bar. Leaves `y` under the bar. */
+  card(x: number, w: number, height: number, title: string) {
+    this.box(x, this.y, w, height, 6, WHITE);
+    const tw = this.text(title, x + IN, this.y + 13.9, {
+      size: 9.3,
+      weight: "medium",
+    });
+    this.y += BAR;
+    this.rule(x, x + w, this.y);
+    return tw;
+  }
+
+  width(value: string, size: number, weight: Weight = "regular") {
+    const font = this.fonts[weight];
+    return font.widthOfTextAtSize(safe(font, value), size);
+  }
+
+  text(value: string, x: number, y: number, o: TextStyle = {}) {
+    const font = this.fonts[o.weight ?? "regular"];
+    const s = safe(font, value);
     if (!s) return 0;
-    const font = o.bold ? this.bold : this.regular;
-    let size = o.size ?? 7.9;
-    let w = widthOf(font, s, size);
+    let size = o.size ?? 7.6;
+    let w = font.widthOfTextAtSize(s, size);
     if (o.max && w > o.max) {
       size = Math.max(size * 0.5, (size * o.max) / w);
-      w = widthOf(font, s, size);
+      w = font.widthOfTextAtSize(s, size);
     }
     const left =
       o.align === "center" ? x - w / 2 : o.align === "right" ? x - w : x;
@@ -173,9 +236,9 @@ class Sheet {
   wrap(value: string, width: number, size: number): string[] {
     const lines: string[] = [];
     let line = "";
-    for (const word of safe(value).split(" ")) {
+    for (const word of value.split(/\s+/)) {
       const next = line ? `${line} ${word}` : word;
-      if (line && widthOf(this.regular, next, size) > width) {
+      if (line && this.width(next, size) > width) {
         lines.push(line);
         line = word;
       } else line = next;
@@ -183,11 +246,11 @@ class Sheet {
     return line ? [...lines, line] : lines;
   }
 
-  rule(x1: number, x2: number, y: number, thickness = 0.5, color = LINE) {
+  rule(x1: number, x2: number, y: number, color = LINE) {
     this.page.drawLine({
       start: { x: x1, y: H - y },
       end: { x: x2, y: H - y },
-      thickness,
+      thickness: 0.6,
       color,
     });
   }
@@ -196,7 +259,7 @@ class Sheet {
     this.page.drawLine({
       start: { x, y: H - y1 },
       end: { x, y: H - y2 },
-      thickness: 0.5,
+      thickness: 0.6,
       color: LINE,
     });
   }
@@ -209,80 +272,85 @@ const credit = (n: number) =>
 const two = (n: number | null) => (n === null ? "" : n.toFixed(2));
 const term = (t: TermGrade) => (t === null ? "" : t === "EXP" ? "EXP" : one(t));
 
-/* ── Year tables ─────────────────────────────────────────────────── */
+/* ── Year cards ──────────────────────────────────────────────────── */
 
-const TABLE_W = RIGHT - M;
-const WIDTHS = [37.6, 5.9, 5.9, 6.1, 5.9, 5.9, 5.9, 6.1, 7.6, 6.2, 6.9];
+const WIDTHS = [39.1, 5.8, 5.8, 6, 5.8, 5.8, 5.8, 6, 7.3, 6.2, 6.4];
 const EDGE = WIDTHS.reduce<number[]>(
-  (a, w) => [...a, a[a.length - 1] + (w / 100) * TABLE_W],
+  (a, w) => [...a, a[a.length - 1] + (w / 100) * CARD_W],
   [M]
 );
 const mid = (i: number) => (EDGE[i] + EDGE[i + 1]) / 2;
-const ROW = 21.4;
+const BAR = 21;
 const HEAD = 24;
+const ROW = 22;
+const yearHeight = (courses: number) => BAR + HEAD + courses * ROW;
 
-function yearHeading(s: Sheet, y: YearResult, continued: boolean) {
-  const w = s.text(`Grade ${y.gradeLevel}`, M, s.y + 8, { size: 9.2, bold: true });
+/** A label and its value at the right of a card's title bar. */
+function figure(s: Sheet, x: number, y: number, label: string, value: string) {
+  let left = x;
+  if (value) {
+    left -=
+      s.text(value, left, y, { size: 8, weight: "semibold", align: "right" }) + 3;
+  }
+  return (
+    left - s.text(label, left, y, { size: 8, color: GRAY, align: "right" }) - 12
+  );
+}
+
+/** One card: the whole year, or the part of it that fits on this page. */
+function yearCard(
+  s: Sheet,
+  y: YearResult,
+  courses: readonly CourseResult[],
+  continued: boolean
+) {
+  const bar = s.y + 13.9;
+  const w = s.card(M, CARD_W, yearHeight(courses.length), `Grade ${y.gradeLevel}`);
   s.text(
     `${shortYear(y.label)}${continued ? ", Continued" : ""}`,
-    M + w + 7,
-    s.y + 8,
-    { size: 9.2 }
+    M + IN + w + 5,
+    bar,
+    { size: 9.3, color: GRAY }
   );
+  let x = RIGHT - IN;
   const gpa = two(y.gpa);
-  let x = RIGHT;
-  if (gpa) {
-    x -= s.text(gpa, x, s.y + 8, { size: 8.4, bold: true, align: "right" }) + 4;
-    x -=
-      s.text(y.inProgress ? "GPA to Date" : "GPA", x, s.y + 8, {
-        size: 8.4,
-        align: "right",
-        color: GRAY,
-      }) + 14;
-  }
-  if (y.inProgress) {
-    s.text("In Progress", x, s.y + 8, { size: 8.4, align: "right", color: GRAY });
-  } else {
-    x -=
-      s.text(credit(y.creditsEarned ?? 0), x, s.y + 8, {
-        size: 8.4,
-        bold: true,
-        align: "right",
-      }) + 4;
-    s.text("Credits Earned", x, s.y + 8, { size: 8.4, align: "right", color: GRAY });
-  }
-  s.y += 13.5;
+  if (gpa) x = figure(s, x, bar, y.inProgress ? "GPA to Date" : "GPA", gpa);
+  if (y.inProgress) figure(s, x, bar, "In Progress", "");
+  else figure(s, x, bar, "Credits Earned", credit(y.creditsEarned ?? 0));
 
   const top = s.y;
-  s.rule(M, RIGHT, top, 0.7, INK);
   const group = (a: number, b: number, label: string) =>
-    s.text(label, (EDGE[a] + EDGE[b]) / 2, top + 9.3, { size: 7, align: "center" });
+    s.text(label, (EDGE[a] + EDGE[b]) / 2, top + 9.6, {
+      size: 6.8,
+      weight: "medium",
+      align: "center",
+    });
   group(1, 4, "Semester 1");
   group(4, 8, "Semester 2");
   group(8, 11, "Year");
-  const col = { size: 6.9, color: GRAY } as const;
-  s.text("Course", M, top + 19.4, col);
+  const col = { size: 6.7, color: GRAY } as const;
+  s.text("Course", M + IN, top + 19.2, col);
   ["T1", "T2", "Grade", "T3", "T4", "T5", "Grade", "Final", "GPA", "Credit"].forEach(
-    (label, i) => s.text(label, mid(i + 1), top + 19.4, { ...col, align: "center" })
+    (label, i) => s.text(label, mid(i + 1), top + 19.2, { ...col, align: "center" })
   );
-  s.rule(M, RIGHT, top + HEAD);
   s.y = top + HEAD;
+  for (const c of courses) {
+    s.rule(M, RIGHT, s.y);
+    courseRow(s, c);
+  }
+  for (const i of [1, 4, 8]) s.vrule(EDGE[i], top, s.y);
+  s.y += GAP;
 }
 
 function courseRow(s: Sheet, c: CourseResult) {
   const y = s.y;
-  const nameMax = EDGE[1] - M - 8;
-  const sub = [c.stateTitle, c.stateCode].filter(Boolean).join("   ");
-  if (sub) {
-    s.text(c.name, M, y + 9.3, { size: 8.1, bold: true, max: nameMax });
-    s.text(sub, M, y + 17.2, { size: 6.6, color: GRAY, max: nameMax });
-  } else {
-    s.text(c.name, M, y + 13.4, { size: 8.1, bold: true, max: nameMax });
-  }
-  const base = y + 13.4;
-  const cell = (i: number, v: string, o: { bold?: boolean; color?: typeof INK } = {}) =>
-    s.text(v, mid(i), base, { size: 8, align: "center", ...o });
-  const letter = { bold: true, color: BLUE };
+  const max = EDGE[1] - M - IN - 5;
+  const sub = [c.stateTitle, c.stateCode].filter(Boolean).join(" · ");
+  s.text(c.name, M + IN, y + (sub ? 9.7 : 13.8), { size: 7.9, weight: "medium", max });
+  if (sub) s.text(sub, M + IN, y + 17.9, { size: 6.5, color: GRAY, max });
+  const cell = (i: number, v: string, o: TextStyle = {}) =>
+    s.text(v, mid(i), y + 13.8, { size: 7.8, align: "center", ...o });
+  const letter: TextStyle = { weight: "semibold", color: BLUE };
   cell(1, term(c.terms[0]));
   cell(2, term(c.terms[1]));
   cell(3, c.semester1 ?? "", letter);
@@ -290,34 +358,27 @@ function courseRow(s: Sheet, c: CourseResult) {
   cell(5, term(c.terms[3]));
   cell(6, term(c.terms[4]));
   cell(7, c.semester2 ?? "", letter);
-  cell(8, c.finalPercent === null ? "" : `${one(c.finalPercent)}%`, { bold: true });
+  cell(8, c.finalPercent === null ? "" : `${one(c.finalPercent)}%`, {
+    weight: "semibold",
+  });
   cell(9, two(c.gpa));
   cell(10, c.creditEarned === null ? "" : credit(c.creditEarned));
-  s.rule(M, RIGHT, y + ROW, 0.4);
   s.y += ROW;
 }
 
-function yearBlock(s: Sheet, y: YearResult) {
-  // Keep a year whole when it fits on a page of its own; only a very long
-  // one is split, with its heading repeated.
-  const full = 13.5 + HEAD + y.courses.length * ROW;
-  s.room(Math.min(full, 13.5 + HEAD + ROW * 3));
-  if (s.y + full > H - BOTTOM && full < H - BOTTOM - TOP) s.newPage();
-  let top = s.y;
-  const sides = () =>
-    [1, 4, 8].forEach((i) => s.vrule(EDGE[i], top + 13.5, s.y));
-  yearHeading(s, y, false);
-  for (const c of y.courses) {
-    if (s.y + ROW > H - BOTTOM) {
-      sides();
-      s.newPage();
-      top = s.y;
-      yearHeading(s, y, true);
-    }
-    courseRow(s, c);
-  }
-  sides();
-  s.y += 13;
+function yearCards(s: Sheet, y: YearResult) {
+  // A year stays whole when it fits on a page of its own; only a longer one
+  // is split, with its heading repeated.
+  const whole = yearHeight(y.courses.length);
+  const fits = whole <= END - NEXT - PAD;
+  s.room(fits ? whole : yearHeight(3));
+  let rest = y.courses;
+  do {
+    if (rest !== y.courses) s.cardPage();
+    const n = Math.floor((END - s.y - BAR - HEAD) / ROW);
+    yearCard(s, y, rest.slice(0, n), rest !== y.courses);
+    rest = rest.slice(n);
+  } while (rest.length);
 }
 
 /* ── Page furniture ──────────────────────────────────────────────── */
@@ -335,22 +396,20 @@ function readLogo(): Uint8Array | null {
 
 /** Page 1's header, with the document's title. */
 function letterhead(s: Sheet, logo: PDFImage | null, subtitle: string) {
-  let x = M;
+  let x = PANEL;
   if (logo) {
-    s.page.drawImage(logo, { x: M, y: H - 81, width: 44, height: 44 });
-    x = M + 56;
+    s.page.drawImage(logo, { x: PANEL, y: H - 74, width: 44, height: 44 });
+    x += 55;
   }
-  s.text(SCHOOL.name, x, 51, { size: 12.5, bold: true });
-  s.text(SCHOOL.address, x, 64, { color: GRAY });
-  s.text(`${SCHOOL.phone}   ·   Accredited by Cognia`, x, 75, { color: GRAY });
-  s.text("Official Transcript", RIGHT, 55, {
-    size: 15.5,
-    bold: true,
-    color: BLUE,
+  s.text(SCHOOL.name, x, 44, { size: 12.5, weight: "semibold" });
+  s.text(SCHOOL.address, x, 57, { color: GRAY });
+  s.text(`${SCHOOL.phone} · Accredited by Cognia`, x, 68, { color: GRAY });
+  s.text("Official Transcript", EDGE_R, 51, {
+    size: 15,
+    weight: "semibold",
     align: "right",
   });
-  s.text(subtitle, RIGHT, 69, { color: GRAY, align: "right" });
-  s.rule(M, RIGHT, 90, 1.2, BLUE);
+  s.text(subtitle, EDGE_R, 64.5, { color: GRAY, align: "right" });
 }
 
 /** The short header on every page after the first. */
@@ -360,115 +419,118 @@ function runningHeader(
   title: string,
   student: string
 ) {
-  let x = M;
+  let x = PANEL;
   if (logo) {
-    s.page.drawImage(logo, { x: M, y: H - 55, width: 28, height: 28 });
-    x = M + 37;
+    s.page.drawImage(logo, { x: PANEL, y: H - 55, width: 28, height: 28 });
+    x += 36;
   }
-  s.text(SCHOOL.name, x, 38.5, { size: 9.6, bold: true });
-  s.text(`${SCHOOL.address}   ·   ${SCHOOL.phone}`, x, 50, {
-    size: 7.2,
-    color: GRAY,
-  });
-  s.text(title, RIGHT, 38.5, {
-    size: 9.6,
-    bold: true,
-    color: BLUE,
-    align: "right",
-  });
-  s.text(student, RIGHT, 50, { size: 7.2, color: GRAY, align: "right", max: 210 });
-  s.rule(M, RIGHT, 62, 1, BLUE);
+  s.text(SCHOOL.name, x, 38.5, { size: 9.3, weight: "semibold" });
+  s.text(`${SCHOOL.address} · ${SCHOOL.phone}`, x, 50, { size: 7, color: GRAY });
+  s.text(title, EDGE_R, 38.5, { size: 9.3, weight: "semibold", align: "right" });
+  s.text(student, EDGE_R, 50, { size: 7, color: GRAY, align: "right", max: 210 });
 }
 
 function footer(s: Sheet, page: number, total: number) {
-  s.rule(M, RIGHT, H - 46);
-  const o = { size: 6.9, color: GRAY };
+  const o = { size: 6.7, color: GRAY };
   s.text(
-    [SCHOOL.name, SCHOOL.address, SCHOOL.phone, SCHOOL.site].join("   ·   "),
-    M,
-    H - 34,
+    [SCHOOL.name, SCHOOL.address, SCHOOL.phone, SCHOOL.site].join("  ·  "),
+    PANEL,
+    H - 35,
     o
   );
-  s.text(`Page ${page} of ${total}`, RIGHT, H - 34, { ...o, align: "right" });
+  s.text(`Page ${page} of ${total}`, EDGE_R, H - 35, { ...o, align: "right" });
 }
 
-function studentLine(s: Sheet, student: TranscriptStudent, d: TranscriptData) {
+/** Who it is, and the totals, in one strip like the portal's. */
+function studentStrip(
+  s: Sheet,
+  student: TranscriptStudent,
+  d: TranscriptData,
+  result: TranscriptResult
+) {
   const entered = d.enteredDate
     ? new Date(`${d.enteredDate}T12:00:00Z`).toLocaleDateString("en-US", {
-        month: "long",
+        month: "short",
         day: "numeric",
         year: "numeric",
         timeZone: "UTC",
       })
     : "";
   const facts: [string, string][] = [
-    ["Date of Birth", student.dateOfBirth],
     ["Grade", student.gradeLevel],
     ["Entered SFA", entered],
     ["Expected Graduation", d.expectedGraduation],
+    ["Total Credits", credit(result.totalCredits)],
+    ["Cumulative GPA", two(result.cumulativeGpa)],
   ];
-  let x = RIGHT;
+  const top = s.y;
+  s.box(M, top, CARD_W, 36, 6, WHITE);
+  let x = RIGHT - IN;
   for (const [label, value] of facts.reverse()) {
     if (!value) continue;
-    const w = Math.max(
-      widthOf(s.regular, safe(label), 6.9),
-      widthOf(s.regular, safe(value), 8.2)
-    );
-    s.text(label, x - w, 103, { size: 6.9, color: GRAY });
-    s.text(value, x - w, 115, { size: 8.2 });
-    x -= w + 20;
+    const w = Math.max(s.width(label, 6.7), s.width(value, 9.6, "semibold"));
+    s.text(label, x - w, top + 14, { size: 6.7, color: GRAY });
+    s.text(value, x - w, top + 26.5, { size: 9.6, weight: "semibold" });
+    x -= w + 18;
   }
-  s.text("Student", M, 103, { size: 6.9, color: GRAY });
-  s.text(student.name, M, 115.5, { size: 11.5, bold: true, max: x - M });
-  s.y = 129;
+  const max = x - M - IN;
+  s.text(student.name, M + IN, top + 16, { size: 11, weight: "semibold", max });
+  if (student.dateOfBirth) {
+    s.text(`Born ${student.dateOfBirth}`, M + IN, top + 27, { color: GRAY, max });
+  }
+  s.y = top + 36 + GAP;
 }
 
-/* ── Closing section ────────────────────────────────────────────────── */
+/* ── Closing section ─────────────────────────────────────────────── */
 
 interface SmallTable {
   title: string;
   head?: string[];
-  /** Where each column after the first sits, as a share of the width. */
+  /** Where each column after the first starts, as a share of the width. */
   at: number[];
-  align: Align;
   rows: string[][];
   boldFirst?: boolean;
   totalRow?: boolean;
 }
 
+const SMALL_HEAD = 15;
+const SMALL_ROW = 15.5;
 const smallTableHeight = (t: SmallTable) =>
-  13 + (t.head ? 13 : 0) + t.rows.length * 16;
+  BAR + (t.head ? SMALL_HEAD : 0) + t.rows.length * SMALL_ROW;
 
-function smallTable(s: Sheet, x: number, width: number, o: SmallTable) {
-  s.text(o.title, x, s.y + 8, { size: 9.2, bold: true });
-  s.y += 13;
-  s.rule(x, x + width, s.y, 0.7, INK);
-  const line = (
-    cells: string[],
-    y: number,
-    st: { size?: number; bold?: boolean; color?: typeof INK }
-  ) => {
-    s.text(cells[0], x, y, {
-      ...st,
-      bold: st.bold || (o.boldFirst && !st.color),
-      max: width * o.at[0] - 6,
+/** With headings, columns are divided like the year cards. Without, it is a
+ *  list with its value on the right. */
+function smallTable(s: Sheet, x: number, width: number, t: SmallTable) {
+  const end = s.y + smallTableHeight(t);
+  s.card(x, width, smallTableHeight(t), t.title);
+  const top = s.y;
+  const edges = [...t.at, 1];
+  const line = (cells: string[], y: number, o: TextStyle) => {
+    s.text(cells[0], x + IN, y, {
+      ...o,
+      ...(t.boldFirst && !o.color ? { weight: "semibold" } : {}),
+      max: width * t.at[0] - IN - 4,
     });
     cells.slice(1).forEach((v, i) =>
-      s.text(v, x + width * o.at[i + 1], y, { ...st, align: o.align })
+      t.head
+        ? s.text(v, x + (width * (edges[i] + edges[i + 1])) / 2, y, {
+            ...o,
+            align: "center",
+          })
+        : s.text(v, x + width - IN, y, { ...o, color: GRAY, align: "right" })
     );
   };
-  if (o.head) {
-    line(o.head, s.y + 9, { size: 6.9, color: GRAY });
-    s.y += 13;
-    s.rule(x, x + width, s.y);
+  if (t.head) {
+    line(t.head, s.y + 10, { size: 6.7, color: GRAY });
+    s.y += SMALL_HEAD;
   }
-  o.rows.forEach((r, i) => {
-    const total = o.totalRow && i === o.rows.length - 1;
-    if (total) s.rule(x, x + width, s.y, 0.7, INK);
-    line(r, s.y + 11.2, { size: 8, bold: total });
-    s.y += 16;
-    if (!total) s.rule(x, x + width, s.y, 0.4);
+  t.rows.forEach((r, i) => {
+    if (i || t.head) s.rule(x, x + width, s.y);
+    const total = t.totalRow && i === t.rows.length - 1;
+    line(r, s.y + 10.6, { size: 7.7, ...(total ? { weight: "semibold" } : {}) });
+    s.y += SMALL_ROW;
   });
+  if (t.head) for (const a of t.at) s.vrule(x + width * a, top, end);
 }
 
 const scaleRange = (i: number) =>
@@ -476,43 +538,39 @@ const scaleRange = (i: number) =>
     ? "97–100%"
     : `${GRADE_SCALE[i].min}–${one(GRADE_SCALE[i - 1].min - 0.1)}%`;
 
-const SIGN_H = 104;
+const SIGN_H = 96;
 
 /**
- * One block at the foot of the last transcript page, so a signature is always
+ * One card at the foot of the last transcript page, so a signature is always
  * in the same place. The name and title are printed; the signature and the
  * date are left to be written by hand.
  */
-function signatureBlock(s: Sheet, signer: Signer) {
-  const top = H - BOTTOM - SIGN_H;
-  const pad = 14;
-  s.page.drawRectangle({
-    x: M,
-    y: H - top - SIGN_H,
-    width: TABLE_W,
-    height: SIGN_H,
-    borderWidth: 0.8,
-    borderColor: INK,
-  });
-  s.text("Certification", M + pad, top + 17, { size: 9.2, bold: true });
+function signatureCard(s: Sheet, signer: Signer) {
+  const top = END - SIGN_H;
+  s.y = top;
+  s.card(M, CARD_W, SIGN_H, "Certification");
   s.text(
     "Official only when signed by a SailFuture Academy school official.",
-    RIGHT - pad,
-    top + 17,
+    RIGHT - IN,
+    top + 13.9,
     { size: 7.4, color: GRAY, align: "right" }
   );
-  const line = top + 71;
-  const date = RIGHT - pad - 136;
-  const signed = date - 24 - (M + pad);
-  s.rule(M + pad, M + pad + signed, line, 0.8, INK);
-  s.rule(date, RIGHT - pad, line, 0.8, INK);
-  s.text(signer.name, M + pad, line + 12, { size: 8.8, bold: true, max: signed });
-  s.text(`${signer.title}, ${SCHOOL.name}`, M + pad, line + 22.5, {
-    size: 7.4,
+  const line = top + 69;
+  const date = RIGHT - IN - 136;
+  const signed = date - 24 - (M + IN);
+  s.rule(M + IN, M + IN + signed, line, INK);
+  s.rule(date, RIGHT - IN, line, INK);
+  s.text(signer.name, M + IN, line + 11.5, {
+    size: 8.3,
+    weight: "semibold",
+    max: signed,
+  });
+  s.text(`${signer.title}, ${SCHOOL.name}`, M + IN, line + 21, {
+    size: 7.2,
     color: GRAY,
     max: signed,
   });
-  s.text("Date Signed", date, line + 12, { size: 7.4, color: GRAY });
+  s.text("Date Signed", date, line + 11.5, { size: 7.2, color: GRAY });
 }
 
 function closing(
@@ -523,7 +581,7 @@ function closing(
   /** Page the scans start on; null when none are attached. */
   scanPage: number | null
 ) {
-  const colW = (TABLE_W - 30) / 2;
+  const colW = (CARD_W - GAP) / 2;
   const transfer = d.transferCredits
     ? [[
         `Transfer Credit${scanPage ? `, Page ${scanPage}` : ""}`,
@@ -535,8 +593,7 @@ function closing(
     {
       title: "Credits and GPA",
       head: ["Year", "Credits", "GPA"],
-      at: [0.62, 0.72, 0.91],
-      align: "center",
+      at: [0.56, 0.78],
       totalRow: true,
       rows: [
         ...transfer,
@@ -552,22 +609,20 @@ function closing(
   if (d.requirements.length) {
     left.push({
       title: "Graduation Requirements",
-      at: [0.72, 1],
-      align: "right",
+      at: [0.74],
       rows: d.requirements.map((r) => [r.label, r.status]),
     });
   }
   const scale: SmallTable = {
     title: "Grading Scale",
     head: ["Grade", "Percentage", "Grade Points"],
-    at: [0.3, 0.48, 0.84],
-    align: "center",
+    at: [0.24, 0.62],
     boldFirst: true,
     rows: GRADE_SCALE.map((g, i) => [g.letter, scaleRange(i), one(g.points)]),
   };
 
   const exp = d.years.some((y) => y.courses.some((c) => c.terms.includes("EXP")));
-  const size = 7.6;
+  const size = 7.3;
   const notes = [
     "The school year has five terms. Semester 1 is Terms 1 and 2, and Semester 2 is Terms 3, 4 and 5. A semester grade is the average of its terms, and Final is the average of the year’s terms.",
     `A course earns its credit when its final grade is not an F.${exp ? " EXP marks a term spent on the sailing expedition, which has its own line." : ""}`,
@@ -576,38 +631,39 @@ function closing(
         ? ` Transfer credits come from ${d.transferSchool || "the earlier school"}${scanPage ? ", whose transcript is attached at the end" : ""}. Those grades are not counted in the GPA.`
         : ""
     }`,
-  ].map((n) => s.wrap(n, TABLE_W, size));
+  ].map((n) => s.wrap(n, CARD_W - IN * 2, size));
 
   const tables = Math.max(
-    left.reduce((h, t) => h + smallTableHeight(t), (left.length - 1) * 15),
+    left.reduce((h, t) => h + smallTableHeight(t), (left.length - 1) * GAP),
     smallTableHeight(scale)
   );
-  const reading = 20 + notes.reduce((h, n) => h + n.length * 10.6 + 2.5, 0);
+  const reading =
+    BAR + 11 + notes.reduce((h, n) => h + n.length * 10.2 + 2.5, 0);
 
   // Everything here stays together, on the last year's page when it fits. A
   // very long record lets the notes move on with the signature, which never
   // stands on a page alone.
-  s.room(tables + 18 + reading + SIGN_H);
+  s.room(tables + GAP + reading + GAP + SIGN_H);
   const top = s.y;
   for (const t of left) {
-    if (s.y > top) s.y += 15;
     smallTable(s, M, colW, t);
+    s.y += GAP;
   }
   s.y = top;
-  smallTable(s, M + colW + 30, colW, scale);
-  s.y = top + tables + 18;
+  smallTable(s, M + colW + GAP, colW, scale);
+  s.y = top + tables + GAP;
 
-  s.room(reading + SIGN_H);
-  s.text("How to Read This Transcript", M, s.y + 8, { size: 9.2, bold: true });
-  s.y += 20;
+  s.room(reading + GAP + SIGN_H);
+  s.card(M, CARD_W, reading, "How to Read This Transcript");
+  s.y += 13;
   for (const lines of notes) {
     for (const l of lines) {
-      s.text(l, M, s.y, { size, color: GRAY });
-      s.y += 10.6;
+      s.text(l, M + IN, s.y, { size, color: GRAY });
+      s.y += 10.2;
     }
     s.y += 2.5;
   }
-  signatureBlock(s, signer);
+  signatureCard(s, signer);
 }
 
 /* ── Scans ───────────────────────────────────────────────────────── */
@@ -619,7 +675,19 @@ const isPdf = (b: Uint8Array) =>
   Buffer.from(b.subarray(0, 1024)).toString("latin1").includes("%PDF-");
 
 /** The space between the header and the footer. */
-const SCAN = { top: 72, w: TABLE_W, h: H - 72 - BOTTOM };
+const SCAN = { top: 66, w: EDGE_R - PANEL, h: PANEL_END - 66 };
+
+/** The same thin border the cards have, around a scan's edge. */
+function frame(s: Sheet, x: number, y: number, w: number, h: number) {
+  s.page.drawRectangle({
+    x,
+    y,
+    width: w,
+    height: h,
+    borderColor: LINE,
+    borderWidth: 0.75,
+  });
+}
 
 /**
  * Draw a page's stamps, typed fields and e-signatures into the page itself.
@@ -720,6 +788,7 @@ async function addPdfPage(s: Sheet, src: PDFPage) {
     height: box.height * k,
     rotate: degrees(-turn),
   });
+  frame(s, x, y, w * k, h * k);
 }
 
 async function addScan(s: Sheet, scan: TranscriptScan) {
@@ -748,13 +817,15 @@ async function addScan(s: Sheet, scan: TranscriptScan) {
     );
   });
   const k = Math.min(SCAN.w / img.width, SCAN.h / img.height);
-  s.newPage();
-  s.page.drawImage(img, {
+  const at = {
     x: (W - img.width * k) / 2,
     y: H - SCAN.top - img.height * k,
     width: img.width * k,
     height: img.height * k,
-  });
+  };
+  s.newPage();
+  s.page.drawImage(img, at);
+  frame(s, at.x, at.y, at.width, at.height);
 }
 
 /* ── The document ────────────────────────────────────────────────── */
@@ -779,14 +850,14 @@ async function draw(
 ): Promise<Uint8Array> {
   const { student, data, scans, signer, official, printedOn } = input;
   const doc = await PDFDocument.create();
-  const regular = await doc.embedFont(StandardFonts.Helvetica);
-  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  doc.setTitle(`${safe(student.name)} - Official Transcript`);
+  const fonts = await embedFonts(doc);
+  doc.setTitle(`${student.name} - Official Transcript`);
   doc.setAuthor("SailFuture Academy");
 
   const result = gradeSaved(data);
 
-  const s = new Sheet(doc, regular, bold);
+  const s = new Sheet(doc, fonts);
+  s.cardPage(FIRST);
   const date = printedOn.toLocaleDateString("en-US", {
     month: "long",
     day: "numeric",
@@ -796,8 +867,8 @@ async function draw(
   const logoFile = readLogo();
   const logo = logoFile ? await doc.embedJpg(logoFile) : null;
   letterhead(s, logo, official ? `Printed ${date}` : "Preview, Not for Release");
-  studentLine(s, student, data);
-  for (const y of result.years) yearBlock(s, y);
+  studentStrip(s, student, data, result);
+  for (const y of result.years) yearCards(s, y);
 
   closing(s, data, result, signer, scans.length ? scanPage : null);
   const own = doc.getPageCount();
