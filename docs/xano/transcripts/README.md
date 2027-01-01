@@ -20,4 +20,4 @@ JSON value (shape: `lib/transcript/schema.ts`). Letters, GPA and credits are
 worked out by `lib/transcript/rules.ts` and never stored.
 
 `transcript_log` only grows. `saved` keeps the copy a save replaced;
-`printed` keeps what an official copy showed.
+`printed` keeps what an official copy showed, its signer's name and title included.

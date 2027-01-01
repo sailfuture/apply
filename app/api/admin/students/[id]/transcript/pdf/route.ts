@@ -6,14 +6,17 @@ import {
   studentIdFrom,
 } from "@/lib/transcript/load";
 import { generateTranscriptPdf, TranscriptScanError } from "@/lib/transcript/pdf";
+import { SIGNERS, signerSchema, type Signer } from "@/lib/transcript/signer";
 import { transcriptStore } from "@/lib/transcript/store";
 
 /**
  * The transcript as a PDF, earlier schools' scans included.
  *
  *   GET   a preview, marked as one. Logs nothing.
- *   POST  an official copy. Logged with the grades it printed, before the
- *         file is handed over, so no copy goes out without a record.
+ *   POST  an official copy, with { signer: { name, title } } for the name
+ *         printed under the signature line. Logged with the grades it
+ *         printed, before the file is handed over, so no copy goes out
+ *         without a record.
  */
 export const maxDuration = 60;
 
@@ -29,7 +32,7 @@ const longDate = (iso: string) => {
     : "";
 };
 
-async function build(param: string, official: boolean) {
+async function build(param: string, official: boolean, signer: Signer) {
   const { admin } = await requireAdmin();
   const id = studentIdFrom(param);
   if (!id) {
@@ -55,6 +58,7 @@ async function build(param: string, official: boolean) {
       },
       data: t.data,
       scans: await loadScans(t.files, t.data.attachments),
+      signer,
       official,
       printedOn: new Date(),
     });
@@ -64,7 +68,7 @@ async function build(param: string, official: boolean) {
     }
     throw err;
   }
-  if (official) await transcriptStore.logPrint(id, t.data, admin.name);
+  if (official) await transcriptStore.logPrint(id, { ...t.data, signer }, admin.name);
 
   const slug =
     t.name
@@ -95,15 +99,27 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(_req: NextRequest, { params }: Ctx) {
   try {
-    return await build((await params).id, false);
+    return await build((await params).id, false, SIGNERS[0]);
   } catch (err) {
     return handleAdminError(err);
   }
 }
 
-export async function POST(_req: NextRequest, { params }: Ctx) {
+export async function POST(req: NextRequest, { params }: Ctx) {
   try {
-    return await build((await params).id, true);
+    const body = (await req.json().catch(() => null)) as {
+      signer?: unknown;
+    } | null;
+    const signer = signerSchema.safeParse(body?.signer);
+    if (!signer.success) {
+      // Still admins only, even to hear what is missing.
+      await requireAdmin();
+      return NextResponse.json(
+        { error: "Add the name and title of who is signing." },
+        { status: 400 }
+      );
+    }
+    return await build((await params).id, true, signer.data);
   } catch (err) {
     return handleAdminError(err);
   }

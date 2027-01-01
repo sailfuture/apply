@@ -53,9 +53,12 @@ import {
   type TranscriptYear,
 } from "@/lib/transcript/schema";
 import { COURSE_CATALOG } from "@/lib/transcript/catalog";
+import { SIGNERS } from "@/lib/transcript/signer";
 import { mergeThisYear } from "@/lib/transcript/this-year";
 import { shortDate, TranscriptStats } from "./transcript-stats";
 import { YearTable } from "./year-table";
+
+const OTHER = "other";
 
 const nextSchoolYear = (years: readonly TranscriptYear[]) => {
   const first = Math.max(0, ...years.map((y) => Number(y.schoolYear.slice(0, 4))));
@@ -88,6 +91,10 @@ export function TranscriptEditor({
   const [draft, setDraft] = useState<TranscriptData | null>(null);
   const [busy, setBusy] = useState<"save" | "toddle" | "print" | null>(null);
   const [confirmPrint, setConfirmPrint] = useState(false);
+  const [signerPick, setSignerPick] = useState("0");
+  const [otherSigner, setOtherSigner] = useState({ name: "", title: "" });
+  const signer = signerPick === OTHER ? otherSigner : SIGNERS[Number(signerPick)];
+  const signerReady = !!signer.name.trim() && !!signer.title.trim();
 
   const query = yearId ? `?yearId=${yearId}` : "";
   const crumbs = (name?: string) => (
@@ -186,7 +193,11 @@ export function TranscriptEditor({
 
   const print = () =>
     run("print", async () => {
-      const res = await fetch(`${api}/pdf`, { method: "POST" });
+      const res = await fetch(`${api}/pdf`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signer }),
+      });
       if (!res.ok) throw await errorFrom(res);
       const name =
         /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ??
@@ -492,10 +503,51 @@ export function TranscriptEditor({
                 : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-4">
+            <Field>
+              <FieldLabel htmlFor="transcript-signer" className="text-xs">
+                Signed By
+              </FieldLabel>
+              <Select value={signerPick} onValueChange={setSignerPick}>
+                <SelectTrigger id="transcript-signer" className="w-full bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SIGNERS.map((p, i) => (
+                    <SelectItem key={p.name} value={String(i)}>
+                      {p.name}, {p.title}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value={OTHER}>Someone Else</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            {signerPick === OTHER ? (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <TextField
+                  label="Name"
+                  editing
+                  value={otherSigner.name}
+                  onChange={(name) => setOtherSigner((o) => ({ ...o, name }))}
+                />
+                <TextField
+                  label="Title"
+                  editing
+                  value={otherSigner.title}
+                  onChange={(title) => setOtherSigner((o) => ({ ...o, title }))}
+                />
+              </div>
+            ) : null}
+            <p className="text-sm text-muted-foreground">
+              Their name and title print under the signature line. The signature
+              and date are written by hand.
+            </p>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-blue-600 hover:bg-blue-700 text-white"
+              disabled={!signerReady}
               onClick={() => void print()}
             >
               Make Official Copy

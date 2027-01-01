@@ -1,24 +1,36 @@
 /**
- * The printed SFA transcript, US Letter.
+ * The printed SFA transcript, US Letter, portrait.
  *
  * Page 1 on: one block per school year, one row per course. Then credits and
- * GPA, graduation requirements, the grading scale, how to read it and the
- * signature lines. Then the earlier schools' scanned transcripts from the
- * student's profile, added exactly as they were uploaded.
+ * GPA, graduation requirements, the grading scale, how to read it, and the
+ * signature block at the foot of the last page. Then the earlier schools'
+ * scanned transcripts from the student's profile. Every page, scans included, carries the school's header
+ * and footer; a scan is fitted between them so neither covers it.
  *
  * Headings and labels are in title case (school style). The only color is
  * the accent blue; everything else is ink and gray, so it photocopies.
  *
- * pdf-lib does both the drawing and the joining, so scans keep their own
- * page size, rotation and quality.
+ * pdf-lib does both the drawing and the joining, so scans keep their quality.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  concatTransformationMatrix,
+  degrees,
+  drawObject,
+  PDFArray,
+  PDFDict,
   PDFDocument,
-  StandardFonts,
+  PDFName,
+  PDFNumber,
+  PDFRef,
+  PDFStream,
+  popGraphicsState,
+  pushGraphicsState,
   rgb,
+  StandardFonts,
   type PDFFont,
+  type PDFImage,
   type PDFPage,
 } from "pdf-lib";
 import {
@@ -29,6 +41,7 @@ import {
   type YearResult,
 } from "./rules";
 import { gradeSaved, shortYear, type TranscriptData } from "./schema";
+import type { Signer } from "./signer";
 
 export interface TranscriptStudent {
   name: string;
@@ -50,7 +63,18 @@ const W = 612;
 const H = 792;
 const M = 43;
 const RIGHT = W - M;
-const BOTTOM = 46;
+/** Kept clear at the bottom: the footer, inside the half inch that some
+ *  printers can't reach. */
+const BOTTOM = 56;
+/** Where content starts on page 2 and after, under the short header. */
+const TOP = 78;
+
+const SCHOOL = {
+  name: "SailFuture Academy",
+  address: "2154 27th Ave N, St. Petersburg, FL 33713",
+  phone: "727-902-7641",
+  site: "sailfutureacademy.org",
+};
 
 const INK = rgb(0.067, 0.094, 0.153);
 const GRAY = rgb(0.36, 0.39, 0.45);
@@ -104,7 +128,7 @@ class Sheet {
 
   newPage() {
     this.page = this.doc.addPage([W, H]);
-    this.y = 40;
+    this.y = TOP;
   }
 
   /** Start a new page when `height` doesn't fit on this one. */
@@ -146,27 +170,17 @@ class Sheet {
     return w;
   }
 
-  /** Wrapped text from the current position; moves `y` past it. */
-  paragraph(
-    value: string,
-    x: number,
-    width: number,
-    o: { size: number; leading: number; color?: typeof INK }
-  ) {
+  wrap(value: string, width: number, size: number): string[] {
+    const lines: string[] = [];
     let line = "";
-    const flush = () => {
-      this.text(line, x, this.y, o);
-      this.y += o.leading;
-      line = "";
-    };
     for (const word of safe(value).split(" ")) {
       const next = line ? `${line} ${word}` : word;
-      if (line && widthOf(this.regular, next, o.size) > width) {
-        flush();
+      if (line && widthOf(this.regular, next, size) > width) {
+        lines.push(line);
         line = word;
       } else line = next;
     }
-    if (line) flush();
+    return line ? [...lines, line] : lines;
   }
 
   rule(x1: number, x2: number, y: number, thickness = 0.5, color = LINE) {
@@ -288,7 +302,7 @@ function yearBlock(s: Sheet, y: YearResult) {
   // one is split, with its heading repeated.
   const full = 13.5 + HEAD + y.courses.length * ROW;
   s.room(Math.min(full, 13.5 + HEAD + ROW * 3));
-  if (s.y + full > H - BOTTOM && full < H - BOTTOM - 40) s.newPage();
+  if (s.y + full > H - BOTTOM && full < H - BOTTOM - TOP) s.newPage();
   let top = s.y;
   const sides = () =>
     [1, 4, 8].forEach((i) => s.vrule(EDGE[i], top + 13.5, s.y));
@@ -319,17 +333,16 @@ function readLogo(): Uint8Array | null {
   return null;
 }
 
-async function letterhead(s: Sheet, subtitle: string) {
-  const logo = readLogo();
+/** Page 1's header, with the document's title. */
+function letterhead(s: Sheet, logo: PDFImage | null, subtitle: string) {
   let x = M;
   if (logo) {
-    const img = await s.doc.embedJpg(logo);
-    s.page.drawImage(img, { x: M, y: H - 81, width: 44, height: 44 });
+    s.page.drawImage(logo, { x: M, y: H - 81, width: 44, height: 44 });
     x = M + 56;
   }
-  s.text("SailFuture Academy", x, 51, { size: 12.5, bold: true });
-  s.text("2154 27th Ave N, St. Petersburg, FL 33713", x, 64, { color: GRAY });
-  s.text("727-902-7641   ·   Accredited by Cognia", x, 75, { color: GRAY });
+  s.text(SCHOOL.name, x, 51, { size: 12.5, bold: true });
+  s.text(SCHOOL.address, x, 64, { color: GRAY });
+  s.text(`${SCHOOL.phone}   ·   Accredited by Cognia`, x, 75, { color: GRAY });
   s.text("Official Transcript", RIGHT, 55, {
     size: 15.5,
     bold: true,
@@ -338,6 +351,45 @@ async function letterhead(s: Sheet, subtitle: string) {
   });
   s.text(subtitle, RIGHT, 69, { color: GRAY, align: "right" });
   s.rule(M, RIGHT, 90, 1.2, BLUE);
+}
+
+/** The short header on every page after the first. */
+function runningHeader(
+  s: Sheet,
+  logo: PDFImage | null,
+  title: string,
+  student: string
+) {
+  let x = M;
+  if (logo) {
+    s.page.drawImage(logo, { x: M, y: H - 55, width: 28, height: 28 });
+    x = M + 37;
+  }
+  s.text(SCHOOL.name, x, 38.5, { size: 9.6, bold: true });
+  s.text(`${SCHOOL.address}   ·   ${SCHOOL.phone}`, x, 50, {
+    size: 7.2,
+    color: GRAY,
+  });
+  s.text(title, RIGHT, 38.5, {
+    size: 9.6,
+    bold: true,
+    color: BLUE,
+    align: "right",
+  });
+  s.text(student, RIGHT, 50, { size: 7.2, color: GRAY, align: "right", max: 210 });
+  s.rule(M, RIGHT, 62, 1, BLUE);
+}
+
+function footer(s: Sheet, page: number, total: number) {
+  s.rule(M, RIGHT, H - 46);
+  const o = { size: 6.9, color: GRAY };
+  s.text(
+    [SCHOOL.name, SCHOOL.address, SCHOOL.phone, SCHOOL.site].join("   ·   "),
+    M,
+    H - 34,
+    o
+  );
+  s.text(`Page ${page} of ${total}`, RIGHT, H - 34, { ...o, align: "right" });
 }
 
 function studentLine(s: Sheet, student: TranscriptStudent, d: TranscriptData) {
@@ -371,23 +423,23 @@ function studentLine(s: Sheet, student: TranscriptStudent, d: TranscriptData) {
   s.y = 129;
 }
 
-/* ── Closing page ────────────────────────────────────────────────── */
+/* ── Closing section ────────────────────────────────────────────────── */
 
-function smallTable(
-  s: Sheet,
-  x: number,
-  width: number,
-  o: {
-    title: string;
-    head?: string[];
-    /** Where each column after the first sits, as a share of the width. */
-    at: number[];
-    align: Align;
-    rows: string[][];
-    boldFirst?: boolean;
-    totalRow?: boolean;
-  }
-) {
+interface SmallTable {
+  title: string;
+  head?: string[];
+  /** Where each column after the first sits, as a share of the width. */
+  at: number[];
+  align: Align;
+  rows: string[][];
+  boldFirst?: boolean;
+  totalRow?: boolean;
+}
+
+const smallTableHeight = (t: SmallTable) =>
+  13 + (t.head ? 13 : 0) + t.rows.length * 16;
+
+function smallTable(s: Sheet, x: number, width: number, o: SmallTable) {
   s.text(o.title, x, s.y + 8, { size: 9.2, bold: true });
   s.y += 13;
   s.rule(x, x + width, s.y, 0.7, INK);
@@ -424,17 +476,54 @@ const scaleRange = (i: number) =>
     ? "97–100%"
     : `${GRADE_SCALE[i].min}–${one(GRADE_SCALE[i - 1].min - 0.1)}%`;
 
-function closingPage(
+const SIGN_H = 104;
+
+/**
+ * One block at the foot of the last transcript page, so a signature is always
+ * in the same place. The name and title are printed; the signature and the
+ * date are left to be written by hand.
+ */
+function signatureBlock(s: Sheet, signer: Signer) {
+  const top = H - BOTTOM - SIGN_H;
+  const pad = 14;
+  s.page.drawRectangle({
+    x: M,
+    y: H - top - SIGN_H,
+    width: TABLE_W,
+    height: SIGN_H,
+    borderWidth: 0.8,
+    borderColor: INK,
+  });
+  s.text("Certification", M + pad, top + 17, { size: 9.2, bold: true });
+  s.text(
+    "Official only when signed by a SailFuture Academy school official.",
+    RIGHT - pad,
+    top + 17,
+    { size: 7.4, color: GRAY, align: "right" }
+  );
+  const line = top + 71;
+  const date = RIGHT - pad - 136;
+  const signed = date - 24 - (M + pad);
+  s.rule(M + pad, M + pad + signed, line, 0.8, INK);
+  s.rule(date, RIGHT - pad, line, 0.8, INK);
+  s.text(signer.name, M + pad, line + 12, { size: 8.8, bold: true, max: signed });
+  s.text(`${signer.title}, ${SCHOOL.name}`, M + pad, line + 22.5, {
+    size: 7.4,
+    color: GRAY,
+    max: signed,
+  });
+  s.text("Date Signed", date, line + 12, { size: 7.4, color: GRAY });
+}
+
+function closing(
   s: Sheet,
   d: TranscriptData,
   result: TranscriptResult,
+  signer: Signer,
   /** Page the scans start on; null when none are attached. */
   scanPage: number | null
 ) {
-  s.newPage();
   const colW = (TABLE_W - 30) / 2;
-  const top = s.y;
-
   const transfer = d.transferCredits
     ? [[
         `Transfer Credit${scanPage ? `, Page ${scanPage}` : ""}`,
@@ -442,45 +531,43 @@ function closingPage(
         "–",
       ]]
     : [];
-  smallTable(s, M, colW, {
-    title: "Credits and GPA",
-    head: ["Year", "Credits", "GPA"],
-    at: [0.62, 0.72, 0.91],
-    align: "center",
-    totalRow: true,
-    rows: [
-      ...transfer,
-      ...result.years.map((y) => [
-        `Grade ${y.gradeLevel}, ${shortYear(y.label)}${y.inProgress ? ", to Date" : ""}`,
-        y.creditsEarned === null ? "–" : credit(y.creditsEarned),
-        two(y.gpa) || "–",
-      ]),
-      ["Cumulative", credit(result.totalCredits), two(result.cumulativeGpa) || "–"],
-    ],
-  });
+  const left: SmallTable[] = [
+    {
+      title: "Credits and GPA",
+      head: ["Year", "Credits", "GPA"],
+      at: [0.62, 0.72, 0.91],
+      align: "center",
+      totalRow: true,
+      rows: [
+        ...transfer,
+        ...result.years.map((y) => [
+          `Grade ${y.gradeLevel}, ${shortYear(y.label)}${y.inProgress ? ", to Date" : ""}`,
+          y.creditsEarned === null ? "–" : credit(y.creditsEarned),
+          two(y.gpa) || "–",
+        ]),
+        ["Cumulative", credit(result.totalCredits), two(result.cumulativeGpa) || "–"],
+      ],
+    },
+  ];
   if (d.requirements.length) {
-    s.y += 15;
-    smallTable(s, M, colW, {
+    left.push({
       title: "Graduation Requirements",
       at: [0.72, 1],
       align: "right",
       rows: d.requirements.map((r) => [r.label, r.status]),
     });
   }
-  const leftEnd = s.y;
-
-  s.y = top;
-  smallTable(s, M + colW + 30, colW, {
+  const scale: SmallTable = {
     title: "Grading Scale",
     head: ["Grade", "Percentage", "Grade Points"],
     at: [0.3, 0.48, 0.84],
     align: "center",
     boldFirst: true,
     rows: GRADE_SCALE.map((g, i) => [g.letter, scaleRange(i), one(g.points)]),
-  });
-  s.y = Math.max(s.y, leftEnd) + 20;
+  };
 
   const exp = d.years.some((y) => y.courses.some((c) => c.terms.includes("EXP")));
+  const size = 7.6;
   const notes = [
     "The school year has five terms. Semester 1 is Terms 1 and 2, and Semester 2 is Terms 3, 4 and 5. A semester grade is the average of its terms, and Final is the average of the year’s terms.",
     `A course earns its credit when its final grade is not an F.${exp ? " EXP marks a term spent on the sailing expedition, which has its own line." : ""}`,
@@ -489,34 +576,38 @@ function closingPage(
         ? ` Transfer credits come from ${d.transferSchool || "the earlier school"}${scanPage ? ", whose transcript is attached at the end" : ""}. Those grades are not counted in the GPA.`
         : ""
     }`,
-  ];
-  s.room(150);
+  ].map((n) => s.wrap(n, TABLE_W, size));
+
+  const tables = Math.max(
+    left.reduce((h, t) => h + smallTableHeight(t), (left.length - 1) * 15),
+    smallTableHeight(scale)
+  );
+  const reading = 20 + notes.reduce((h, n) => h + n.length * 10.6 + 2.5, 0);
+
+  // Everything here stays together, on the last year's page when it fits. A
+  // very long record lets the notes move on with the signature, which never
+  // stands on a page alone.
+  s.room(tables + 18 + reading + SIGN_H);
+  const top = s.y;
+  for (const t of left) {
+    if (s.y > top) s.y += 15;
+    smallTable(s, M, colW, t);
+  }
+  s.y = top;
+  smallTable(s, M + colW + 30, colW, scale);
+  s.y = top + tables + 18;
+
+  s.room(reading + SIGN_H);
   s.text("How to Read This Transcript", M, s.y + 8, { size: 9.2, bold: true });
   s.y += 20;
-  for (const n of notes) {
-    s.paragraph(n, M, TABLE_W, { size: 7.6, leading: 10.6, color: GRAY });
+  for (const lines of notes) {
+    for (const l of lines) {
+      s.text(l, M, s.y, { size, color: GRAY });
+      s.y += 10.6;
+    }
     s.y += 2.5;
   }
-
-  s.room(66);
-  s.y += 40;
-  const gap = 22;
-  const usable = TABLE_W - gap * 2;
-  let x = M;
-  for (const [label, share] of [
-    ["Signature of School Official", 0.41],
-    ["Printed Name and Title", 0.37],
-    ["Date", 0.22],
-  ] as const) {
-    s.rule(x, x + usable * share, s.y, 0.7, INK);
-    s.text(label, x, s.y + 10, { size: 7.2, color: GRAY });
-    x += usable * share + gap;
-  }
-  s.y += 26;
-  s.text("Official only when signed by a SailFuture Academy school official.", M, s.y, {
-    size: 7.9,
-    color: GRAY,
-  });
+  signatureBlock(s, signer);
 }
 
 /* ── Scans ───────────────────────────────────────────────────────── */
@@ -527,19 +618,121 @@ const starts = (b: Uint8Array, ...sig: number[]) => sig.every((v, i) => b[i] ===
 const isPdf = (b: Uint8Array) =>
   Buffer.from(b.subarray(0, 1024)).toString("latin1").includes("%PDF-");
 
-async function addScan(doc: PDFDocument, scan: TranscriptScan) {
+/** The space between the header and the footer. */
+const SCAN = { top: 72, w: TABLE_W, h: H - 72 - BOTTOM };
+
+/**
+ * Draw a page's stamps, typed fields and e-signatures into the page itself.
+ * They live beside the page content in a PDF and are dropped when the page is
+ * placed on another, which would quietly lose a school's signature.
+ */
+function flattenAnnotations(page: PDFPage) {
+  const { context } = page.doc;
+  const annots = page.node.Annots();
+  if (!annots) return;
+  const numbers = (a: PDFArray | undefined, fallback: number[]) =>
+    a
+      ? a.asArray().map((v) => {
+          const n = context.lookup(v);
+          return n instanceof PDFNumber ? n.asNumber() : 0;
+        })
+      : fallback;
+  for (let i = 0; i < annots.size(); i++) {
+    const annot = annots.lookupMaybe(i, PDFDict);
+    const rectArray = annot?.lookupMaybe(PDFName.of("Rect"), PDFArray);
+    const flags = annot?.lookupMaybe(PDFName.of("F"), PDFNumber)?.asNumber() ?? 0;
+    // Hidden, or not for viewing.
+    if (!annot || !rectArray || flags & 2 || flags & 32) continue;
+    if (annot.lookup(PDFName.of("Subtype")) === PDFName.of("Popup")) continue;
+
+    const ap = annot.lookupMaybe(PDFName.of("AP"), PDFDict);
+    let ref = ap?.get(PDFName.of("N"));
+    const states = ref && context.lookup(ref);
+    if (states instanceof PDFDict) {
+      const state = annot.lookup(PDFName.of("AS"));
+      ref = state instanceof PDFName ? states.get(state) : undefined;
+    }
+    const form = ref && context.lookup(ref);
+    if (!(ref instanceof PDFRef) || !(form instanceof PDFStream)) continue;
+
+    // PDF 32000-1, 12.5.5: fit the appearance's box, after its own matrix,
+    // onto the annotation's rectangle.
+    const [x1, y1, x2, y2] = numbers(rectArray, []);
+    const box = numbers(form.dict.lookupMaybe(PDFName.of("BBox"), PDFArray), [0, 0, 1, 1]);
+    const m = numbers(
+      form.dict.lookupMaybe(PDFName.of("Matrix"), PDFArray),
+      [1, 0, 0, 1, 0, 0]
+    );
+    const corners = [
+      [box[0], box[1]],
+      [box[2], box[1]],
+      [box[0], box[3]],
+      [box[2], box[3]],
+    ].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+    const left = Math.min(...corners.map((c) => c[0]));
+    const low = Math.min(...corners.map((c) => c[1]));
+    const wide = Math.max(...corners.map((c) => c[0])) - left;
+    const tall = Math.max(...corners.map((c) => c[1])) - low;
+    if (!wide || !tall) continue;
+    const sx = Math.abs(x2 - x1) / wide;
+    const sy = Math.abs(y2 - y1) / tall;
+
+    const name = page.node.newXObject("SfaAnnot", ref);
+    page.pushOperators(
+      pushGraphicsState(),
+      concatTransformationMatrix(
+        sx,
+        0,
+        0,
+        sy,
+        Math.min(x1, x2) - left * sx,
+        Math.min(y1, y2) - low * sy
+      ),
+      drawObject(name),
+      popGraphicsState()
+    );
+  }
+}
+
+async function addPdfPage(s: Sheet, src: PDFPage) {
+  flattenAnnotations(src);
+  const box = src.getCropBox();
+  const turn = ((src.getRotation().angle % 360) + 360) % 360;
+  const embedded = await s.doc.embedPage(src, {
+    left: box.x,
+    bottom: box.y,
+    right: box.x + box.width,
+    top: box.y + box.height,
+  });
+  const sideways = turn === 90 || turn === 270;
+  const w = sideways ? box.height : box.width;
+  const h = sideways ? box.width : box.height;
+  const k = Math.min(SCAN.w / w, SCAN.h / h, 1);
+  const x = (W - w * k) / 2;
+  const y = H - SCAN.top - h * k;
+  s.newPage();
+  s.page.drawPage(embedded, {
+    // The page's Rotate turns it clockwise on screen; placing it here has to
+    // do the turning, from whichever corner keeps it in the box.
+    x: turn === 180 || turn === 270 ? x + w * k : x,
+    y: turn === 90 || turn === 180 ? y + h * k : y,
+    width: box.width * k,
+    height: box.height * k,
+    rotate: degrees(-turn),
+  });
+}
+
+async function addScan(s: Sheet, scan: TranscriptScan) {
   const b = scan.bytes;
   if (isPdf(b)) {
-    let pages: PDFPage[];
     try {
       const src = await PDFDocument.load(b);
-      pages = await doc.copyPages(src, src.getPageIndices());
+      for (const page of src.getPages()) await addPdfPage(s, page);
     } catch {
       throw new TranscriptScanError(
         `“${scan.name}” is locked or damaged, so it can't be added. Upload an unlocked copy to the student's profile.`
       );
     }
-    pages.forEach((p) => doc.addPage(p));
     return;
   }
   const jpg = starts(b, 0xff, 0xd8, 0xff);
@@ -549,17 +742,16 @@ async function addScan(doc: PDFDocument, scan: TranscriptScan) {
       `“${scan.name}” isn't a PDF, JPG or PNG, so it can't be added. Upload it again in one of those.`
     );
   }
-  const img = await (jpg ? doc.embedJpg(b) : doc.embedPng(b)).catch(() => {
+  const img = await (jpg ? s.doc.embedJpg(b) : s.doc.embedPng(b)).catch(() => {
     throw new TranscriptScanError(
       `“${scan.name}” is damaged, so it can't be added. Upload it again.`
     );
   });
-  const page = doc.addPage([W, H]);
-  const box = { w: W - 72, h: H - 92 };
-  const k = Math.min(box.w / img.width, box.h / img.height);
-  page.drawImage(img, {
+  const k = Math.min(SCAN.w / img.width, SCAN.h / img.height);
+  s.newPage();
+  s.page.drawImage(img, {
     x: (W - img.width * k) / 2,
-    y: H - 36 - img.height * k,
+    y: H - SCAN.top - img.height * k,
     width: img.width * k,
     height: img.height * k,
   });
@@ -571,6 +763,7 @@ export interface TranscriptPdfInput {
   student: TranscriptStudent;
   data: TranscriptData;
   scans: readonly TranscriptScan[];
+  signer: Signer;
   /** False prints "Preview" in place of the print date. */
   official: boolean;
   printedOn: Date;
@@ -584,7 +777,7 @@ async function draw(
   input: TranscriptPdfInput,
   scanPage: number
 ): Promise<Uint8Array> {
-  const { student, data, scans, official, printedOn } = input;
+  const { student, data, scans, signer, official, printedOn } = input;
   const doc = await PDFDocument.create();
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -600,32 +793,31 @@ async function draw(
     year: "numeric",
     timeZone: "America/New_York",
   });
-  await letterhead(s, official ? `Printed ${date}` : "Preview, Not for Release");
+  const logoFile = readLogo();
+  const logo = logoFile ? await doc.embedJpg(logoFile) : null;
+  letterhead(s, logo, official ? `Printed ${date}` : "Preview, Not for Release");
   studentLine(s, student, data);
   for (const y of result.years) yearBlock(s, y);
 
-  closingPage(s, data, result, scans.length ? scanPage : null);
+  closing(s, data, result, signer, scans.length ? scanPage : null);
   const own = doc.getPageCount();
-  // The closing page names the page the scans start on, which is only known
+  // The closing section names the page the scans start on, which is only known
   // once it is drawn. Draw again when the guess was off.
   if (scans.length && own + 1 !== scanPage) return draw(input, own + 1);
-  for (const scan of scans) await addScan(doc, scan);
+  for (const scan of scans) await addScan(s, scan);
 
-  const total = doc.getPageCount();
-  doc.getPages().slice(0, own).forEach((page, i) => {
-    const foot = (v: string, x: number, align: Align) => {
-      const t = safe(v);
-      const w = widthOf(regular, t, 6.9);
-      page.drawText(t, {
-        x: align === "right" ? x - w : x,
-        y: 26,
-        size: 6.9,
-        font: regular,
-        color: GRAY,
-      });
-    };
-    foot(`${student.name}   ·   SailFuture Academy`, M, "left");
-    foot(`Page ${i + 1} of ${total}`, RIGHT, "right");
+  const pages = doc.getPages();
+  pages.forEach((page, i) => {
+    s.page = page;
+    if (i > 0) {
+      runningHeader(
+        s,
+        logo,
+        i < own ? "Official Transcript" : "Earlier School Transcript",
+        student.name
+      );
+    }
+    footer(s, i + 1, pages.length);
   });
   return doc.save();
 }

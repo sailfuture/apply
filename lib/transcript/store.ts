@@ -1,6 +1,7 @@
 import { getXanoHost } from "@/lib/xano";
 import { xanoFetch } from "@/lib/xano-fetch";
 import type { TranscriptData } from "./schema";
+import type { Signer } from "./signer";
 import type { ToddleGradeRow } from "./this-year";
 
 /**
@@ -85,8 +86,12 @@ export const transcriptStore = {
     return out.transcript;
   },
 
-  /** Logs an official copy, with the grades it printed. */
-  logPrint: (studentId: number, data: TranscriptData, by: string) =>
+  /** Logs an official copy, with the grades and the signer it printed. */
+  logPrint: (
+    studentId: number,
+    data: TranscriptData & { signer: Signer },
+    by: string
+  ) =>
     call<TranscriptPrint>("transcript_print", {
       registration_students_id: studentId,
       data,
