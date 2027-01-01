@@ -80,6 +80,7 @@ import {
 } from "@/components/ui/file-upload";
 import { RequestRecordsDialog } from "@/components/admin/request-records-dialog";
 import { SyncToddleButton } from "@/components/admin/sync-toddle-button";
+import { TranscriptCard } from "@/components/admin/transcript/transcript-card";
 import { SufsAwardCard } from "@/components/admin/sufs-award-card";
 import { ActivityLogSheet } from "@/components/admin/activity-log-sheet";
 import { ExportScholarshipPdfButton } from "@/components/admin/export-scholarship-pdf-button";
@@ -460,6 +461,10 @@ export default function EnrolledStudentDetailPage() {
         isResidential={family?.is_residential === true}
         onChanged={() => mutate()}
       />
+
+      {/* Transcript — credits and GPA to date, and the way into the page
+          where staff edit and print it. */}
+      <TranscriptCard studentId={student.id} yearId={yearId} />
 
       {/* School account — the enrollment year the student came in
           with plus the generated school email + starter password
